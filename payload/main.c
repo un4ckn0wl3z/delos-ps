@@ -1,0 +1,673 @@
+/* delos-ps payload: a small web page on the console that lists the packages on
+ * your delos-ps server and asks the system to install one of them by its URL.
+ *
+ * Three ways for the bytes to get here (the point of this proof of concept):
+ *   http   the system downloads from the server over plain http
+ *   https  the system downloads from the server over https
+ *   proxy  the system downloads from this payload on 127.0.0.1, and this
+ *          payload fetches from the server (https, its own TLS, resumes)
+ */
+#include "app.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#define REQ_CAP     (16 * 1024)
+#define MAX_CONNS   48
+#define COPY_CHUNK  (256 * 1024)
+#define MAX_RESUMES 20
+
+static char            nonce[33];
+static atomic_int      conns, proxying;
+static pthread_mutex_t install_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int      init_state; /* 0 starting, 1 ready, 2 failed */
+static atomic_int      init_code;
+
+/* ---------- small helpers ---------- */
+
+typedef struct {
+    int  fd;
+    int  local;
+    char method[8];
+    char path[URL_CAP];
+    char query[512];
+    char head[REQ_CAP];
+    char body[32 * 1024];
+} req_t;
+
+static int send_all(int fd, const void *p, size_t n) {
+    const char *b = p;
+    while (n) {
+        ssize_t r = send(fd, b, n, MSG_NOSIGNAL);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        b += r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+
+static void reply(req_t *q, int status, const char *type, const void *body, size_t n) {
+    char h[512];
+    int m = snprintf(h, sizeof h,
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+                     "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
+                     status, status < 300 ? "OK" : "Error", type, n);
+    if (send_all(q->fd, h, (size_t)m) == 0 && strcmp(q->method, "HEAD") != 0) send_all(q->fd, body, n);
+}
+
+static void reply_text(req_t *q, int status, const char *s) {
+    reply(q, status, "text/plain; charset=utf-8", s, strlen(s));
+}
+
+static int header(const char *head, const char *name, char *out, size_t cap) {
+    size_t n = strlen(name);
+    for (const char *l = strstr(head, "\r\n"); l; l = strstr(l, "\r\n")) {
+        l += 2;
+        if (strncasecmp(l, name, n) == 0 && l[n] == ':') {
+            l += n + 1;
+            while (*l == ' ' || *l == '\t') l++;
+            size_t k = strcspn(l, "\r\n");
+            if (k >= cap) return -1;
+            memcpy(out, l, k);
+            out[k] = 0;
+            return 1;
+        }
+    }
+    *out = 0;
+    return 0;
+}
+
+static int hexval(int c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+         : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* One value out of a=b&c=d, decoded. 1 found, 0 not there, -1 too long. */
+static int form(const char *s, const char *name, char *out, size_t cap) {
+    size_t n = strlen(name);
+    *out = 0;
+    while (*s) {
+        size_t len = strcspn(s, "&");
+        if (len > n && !strncmp(s, name, n) && s[n] == '=') {
+            size_t o = 0;
+            for (size_t i = n + 1; i < len; i++) {
+                int c = (unsigned char)s[i];
+                if (c == '+') c = ' ';
+                else if (c == '%' && i + 2 < len && hexval(s[i + 1]) >= 0 && hexval(s[i + 2]) >= 0) {
+                    c = hexval(s[i + 1]) << 4 | hexval(s[i + 2]);
+                    i += 2;
+                }
+                if (!c || o + 1 >= cap) return -1;
+                out[o++] = (char)c;
+            }
+            out[o] = 0;
+            return 1;
+        }
+        if (len == n + 1 && !strncmp(s, name, n) && s[n] == '=') return 1;
+        s += len;
+        if (*s) s++;
+    }
+    return 0;
+}
+
+static int only(const char *s, const char *set) { return *s && s[strspn(s, set)] == 0; }
+
+static size_t json_str(char *out, size_t cap, const char *s) {
+    size_t o = 0;
+    for (; *s && o + 8 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c < 0x20) o += (size_t)snprintf(out + o, cap - o, "\\u%04x", c);
+        else out[o++] = (char)c;
+    }
+    out[o] = 0;
+    return o;
+}
+
+/* ---------- talking to the server ---------- */
+
+static void auth_header(const conf_t *c, char *out, size_t cap) {
+    snprintf(out, cap, "Authorization: Bearer %s\r\n", c->key);
+}
+
+/* Passes one API call through and copies the answer. */
+static void pass_api(req_t *q, const char *path) {
+    conf_t c;
+    conf_get(&c);
+    char h[256], err[256] = "";
+    auth_header(&c, h, sizeof h);
+    reply_t r;
+    client_t *up = client_open("GET", c.server, path, h, NULL, &c, &r, err, sizeof err);
+    if (!up) {
+        app_log("server: %s", err);
+        reply_text(q, 502, err);
+        return;
+    }
+    size_t cap = 64 * 1024, n = 0;
+    char *b = malloc(cap);
+    int k = -1;
+    while (b && (k = client_read(up, b + n, cap - n)) > 0) {
+        n += (size_t)k;
+        if (n == cap) {
+            if (cap >= 32u << 20) { k = -1; break; }
+            char *nb = realloc(b, cap *= 2);
+            if (!nb) { k = -1; break; }
+            b = nb;
+        }
+    }
+    client_close(up);
+    if (!b || k < 0) reply_text(q, 502, "the server's answer was cut short");
+    else reply(q, r.status, *r.type ? r.type : "application/octet-stream", b, n);
+    free(b);
+}
+
+/* GET/HEAD /p/<nonce>/dl/<token>/<name>: this console only. When the server's
+ * connection drops in the middle, it is opened again from the byte reached, so
+ * the system's installer never notices. */
+static void proxy(req_t *q, const char *path) {
+    conf_t c;
+    conf_get(&c);
+    char want[96], h[160] = "", err[256] = "";
+    if (header(q->head, "Range", want, sizeof want) < 0) want[0] = 0;
+    const char *name = strrchr(path, '/');
+    app_log("proxy: %s range=%s %s", q->method, *want ? want : "-", name ? name : "");
+    if (*want) snprintf(h, sizeof h, "Range: %s\r\n", want);
+
+    reply_t r;
+    client_t *up = NULL;
+    for (int i = 0; i < 4 && !up; i++) {
+        if (i) sleep(1);
+        up = client_open(q->method, c.server, path, h, NULL, &c, &r, err, sizeof err);
+    }
+    if (!up) {
+        app_log("proxy: %s", err);
+        reply_text(q, 502, err);
+        return;
+    }
+    char head[768];
+    int m = snprintf(head, sizeof head,
+                     "HTTP/1.1 %d %s\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n"
+                     "Connection: close\r\n",
+                     r.status, r.status == 206 ? "Partial Content" : r.status == 200 ? "OK" : "Error");
+    if (r.length >= 0) m += snprintf(head + m, sizeof head - (size_t)m, "Content-Length: %lld\r\n", (long long)r.length);
+    if (*r.range) m += snprintf(head + m, sizeof head - (size_t)m, "Content-Range: %s\r\n", r.range);
+    if (*r.modified) m += snprintf(head + m, sizeof head - (size_t)m, "Last-Modified: %s\r\n", r.modified);
+    m += snprintf(head + m, sizeof head - (size_t)m, "\r\n");
+
+    char *buf = malloc(COPY_CHUNK);
+    if (!buf || send_all(q->fd, head, (size_t)m) != 0) goto out;
+
+    int64_t at = 0, total = r.length, done = 0;
+    char modified[sizeof r.modified];
+    memcpy(modified, r.modified, sizeof modified);
+    if (r.status == 206) at = strtoll(r.range + strcspn(r.range, "0123456789"), NULL, 10);
+    int resumes = 0;
+    for (;;) {
+        int n = up ? client_read(up, buf, COPY_CHUNK) : -1;
+        if (n > 0) {
+            if (send_all(q->fd, buf, (size_t)n) != 0) break; /* the installer has what it wanted */
+            done += n;
+            resumes = 0;
+            continue;
+        }
+        if (n == 0 || total < 0 || done >= total || (r.status != 200 && r.status != 206)) break;
+        client_close(up);
+        up = NULL;
+        if (++resumes > MAX_RESUMES) {
+            app_log("proxy: gave up at byte %lld", (long long)(at + done));
+            break;
+        }
+        app_log("proxy: connection lost at byte %lld, resuming (%d)", (long long)(at + done), resumes);
+        sleep(resumes < 5 ? 1 : 5);
+        snprintf(h, sizeof h, "Range: bytes=%lld-%lld\r\n", (long long)(at + done), (long long)(at + total - 1));
+        reply_t again;
+        up = client_open("GET", c.server, path, h, NULL, &c, &again, err, sizeof err);
+        if (up && (again.status != 206 || again.length != total - done || strcmp(again.modified, modified) != 0)) {
+            app_log("proxy: the file or link changed on the server (HTTP %d), stopping", again.status);
+            break;
+        }
+    }
+out:
+    free(buf);
+    client_close(up);
+}
+
+/* ---------- installing ---------- */
+
+static void *init_worker(void *arg) {
+    (void)arg;
+    int rc = sys_install_init();
+    atomic_store(&init_code, rc);
+    atomic_store(&init_state, rc == 0 ? 1 : 2);
+    app_log("install service: %s (0x%08x)", rc == 0 ? "ready" : "failed", (unsigned)rc);
+    return NULL;
+}
+
+static void install(req_t *q) {
+    char id[40], route[8], body[128], h[256], err[256] = "";
+    if (form(q->body, "id", id, sizeof id) != 1 || !only(id, "0123456789abcdef") ||
+        form(q->body, "route", route, sizeof route) != 1) {
+        reply_text(q, 400, "bad request");
+        return;
+    }
+    conf_t c;
+    conf_get(&c);
+    const char *base;
+    char local[300];
+    if (!strcmp(route, "proxy")) {
+        snprintf(local, sizeof local, "http://127.0.0.1:%d/p/%s", APP_PORT, nonce);
+        base = local;
+    } else if (!strcmp(route, "https")) {
+        base = c.server;
+        if (strncmp(base, "https://", 8)) { reply_text(q, 400, "the server address is not https"); return; }
+    } else if (!strcmp(route, "http")) {
+        /* The server answers http and https on the same port. */
+        if (*c.http_server) snprintf(local, sizeof local, "%.255s", c.http_server);
+        else if (!strncmp(c.server, "https://", 8)) snprintf(local, sizeof local, "http://%.247s", c.server + 8);
+        else snprintf(local, sizeof local, "%.255s", c.server);
+        if (!strncmp(c.server, "https://", 8) && !*c.http_server && !strchr(c.server + 8, ':')) {
+            reply_text(q, 400, "set the plain http address first");
+            return;
+        }
+        base = local;
+    } else {
+        reply_text(q, 400, "unknown route");
+        return;
+    }
+    if (atomic_load(&init_state) != 1) {
+        reply_text(q, 503, atomic_load(&init_state) == 0 ? "the install service is still starting"
+                                                        : "the install service did not start, see the log");
+        return;
+    }
+    if (pthread_mutex_trylock(&install_lock) != 0) {
+        reply_text(q, 409, "another install is being handed over, try again in a moment");
+        return;
+    }
+
+    auth_header(&c, h, sizeof h);
+    snprintf(body, sizeof body, "id=%s&route=%s", id, route);
+    reply_t r;
+    char ans[2048];
+    size_t n = 0;
+    int k = -1;
+    client_t *up = client_open("POST", c.server, "/api/link", h, body, &c, &r, err, sizeof err);
+    if (up) {
+        while (n < sizeof ans - 1 && (k = client_read(up, ans + n, sizeof ans - 1 - n)) > 0) n += (size_t)k;
+        client_close(up);
+        ans[n] = 0;
+        if (k < 0 || r.status != 200) {
+            ans[strcspn(ans, "\r\n")] = 0;
+            snprintf(err, sizeof err, "server: HTTP %d %.180s", r.status, ans);
+            up = NULL;
+        }
+    }
+    if (!up) {
+        app_log("install: %s", err);
+        reply_text(q, 502, err);
+        goto out;
+    }
+
+    /* path \n title id \n title \n */
+    char *line[3] = { ans, "", "" };
+    char *p = ans;
+    for (int i = 0; i < 3 && p; i++) {
+        line[i] = p;
+        if ((p = strchr(p, '\n'))) *p++ = 0;
+    }
+    /* Static: the system may read these after the call returns. */
+    static char url[URL_CAP], name[256];
+    if (line[0][0] != '/' || (size_t)snprintf(url, sizeof url, "%s%s", base, line[0]) >= sizeof url) {
+        reply_text(q, 502, "the server gave a link this payload cannot use");
+        goto out;
+    }
+    snprintf(name, sizeof name, "%s", *line[2] ? line[2] : "delos-ps");
+    app_log("install: %.200s (%s) route=%s", name, line[1], route);
+    int rc = sys_install(url, name);
+    app_log("install: rc=0x%08x", (unsigned)rc);
+    char out[128];
+    snprintf(out, sizeof out, "{\"ok\":%s,\"code\":\"0x%08x\"}", rc == 0 ? "true" : "false", (unsigned)rc);
+    reply(q, 200, "application/json", out, strlen(out));
+out:
+    pthread_mutex_unlock(&install_lock);
+}
+
+/* ---------- pairing ---------- */
+
+static pthread_mutex_t pair_lock = PTHREAD_MUTEX_INITIALIZER;
+static char            pair_secret[96];
+
+/* One small POST to the server without a key. Returns the HTTP status, 0 on failure. */
+static int post_small(const conf_t *c, const char *path, const char *body, char *ans, size_t cap, char *err, size_t errcap) {
+    reply_t r;
+    client_t *up = client_open("POST", c->server, path, NULL, body, c, &r, err, errcap);
+    if (!up) return 0;
+    size_t n = 0;
+    int k = 0;
+    while (n < cap - 1 && (k = client_read(up, ans + n, cap - 1 - n)) > 0) n += (size_t)k;
+    client_close(up);
+    ans[n] = 0;
+    return r.status;
+}
+
+/* Asks the server for a code to show. The user types it on the server's page. */
+static void pair_start(req_t *q) {
+    conf_t c;
+    conf_get(&c);
+    char ans[512], err[256] = "", name[48], body[96];
+    if (form(q->body, "name", name, sizeof name) != 1 || !only(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_")) strcpy(name, "PS5");
+    for (char *p = name; *p; p++) if (*p == ' ') *p = '+';
+    snprintf(body, sizeof body, "name=%s", name);
+    int st = post_small(&c, "/api/pair/start", body, ans, sizeof ans, err, sizeof err);
+    char *code = strchr(ans, '\n');
+    if (st == 200 && code) {
+        *code++ = 0;
+        code[strcspn(code, "\r\n")] = 0;
+        if (only(code, "0123456789") && only(ans, "0123456789abcdef") && strlen(ans) < sizeof pair_secret) {
+            pthread_mutex_lock(&pair_lock);
+            strcpy(pair_secret, ans);
+            pthread_mutex_unlock(&pair_lock);
+            reply_text(q, 200, code);
+            return;
+        }
+    }
+    if (!*err) snprintf(err, sizeof err, "the server said HTTP %d (is this a delos-ps server?)", st);
+    app_log("pair: %s", err);
+    reply_text(q, 502, err);
+}
+
+/* 202 while waiting, 200 once the key is here and saved. */
+static void pair_poll(req_t *q) {
+    char body[128], ans[256], err[256] = "";
+    pthread_mutex_lock(&pair_lock);
+    int have = *pair_secret != 0;
+    snprintf(body, sizeof body, "secret=%s", pair_secret);
+    pthread_mutex_unlock(&pair_lock);
+    if (!have) { reply_text(q, 410, "not pairing"); return; }
+    conf_t c;
+    conf_get(&c);
+    int st = post_small(&c, "/api/pair/poll", body, ans, sizeof ans, err, sizeof err);
+    if (st == 202) { reply_text(q, 202, "waiting"); return; }
+    if (st == 0) { reply_text(q, 502, err); return; }
+    pthread_mutex_lock(&pair_lock);
+    *pair_secret = 0;
+    pthread_mutex_unlock(&pair_lock);
+    ans[strcspn(ans, "\r\n")] = 0;
+    if (st != 200 || conf_apply(&c, "key", ans) != 0) { reply_text(q, 410, "the code has expired"); return; }
+    if (conf_set(&c) != 0) app_log("pair: the key could not be saved to disk");
+    app_log("paired with the server");
+    reply_text(q, 200, "ok");
+}
+
+/* ---------- the console's own API ---------- */
+
+static void state(req_t *q) {
+    conf_t c;
+    conf_get(&c);
+    char s[600], hs[600], ip[200], out[2048];
+    json_str(s, sizeof s, c.server);
+    json_str(hs, sizeof hs, c.http_server);
+    json_str(ip, sizeof ip, c.host_ip);
+    int n = snprintf(out, sizeof out,
+                     "{\"version\":\"" APP_VERSION "\",\"server\":\"%s\",\"http_server\":\"%s\",\"host_ip\":\"%s\","
+                     "\"has_key\":%s,\"tls_verify\":%d,\"open_browser\":%d,\"install\":%d,\"install_code\":\"0x%08x\","
+                     "\"proxying\":%d}",
+                     s, hs, ip, *c.key ? "true" : "false", c.tls_verify, c.open_browser, atomic_load(&init_state),
+                     (unsigned)atomic_load(&init_code), atomic_load(&proxying));
+    reply(q, 200, "application/json", out, (size_t)n);
+}
+
+static void save_config(req_t *q) {
+    static const char *const names[] = { "server", "http_server", "key", "host_ip", "tls_verify", "open_browser" };
+    conf_t c;
+    conf_get(&c);
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        char v[256], msg[64];
+        int f = form(q->body, names[i], v, sizeof v);
+        if (f == 0 || (f == 1 && !*v && !strcmp(names[i], "key"))) continue; /* an empty key keeps the old one */
+        if (f < 0 || conf_apply(&c, names[i], v) != 0) {
+            snprintf(msg, sizeof msg, "bad value: %s", names[i]);
+            reply_text(q, 400, msg);
+            return;
+        }
+    }
+    if (conf_set(&c) != 0) reply_text(q, 500, "in use now, but could not be saved to disk");
+    else reply_text(q, 200, "ok");
+}
+
+/* ?t=CUSA00001,PPSA00002 -> ["CUSA00001"] */
+static void installed(req_t *q) {
+    size_t cap = strlen(q->body) + 8, n = 1;
+    char *t = malloc(cap), *out = malloc(cap * 2);
+    if (!t || !out) goto done;
+    if (form(q->body, "t", t, cap) < 0) *t = 0;
+    out[0] = '[';
+    char *save = NULL;
+    for (char *id = strtok_r(t, ",", &save); id; id = strtok_r(NULL, ",", &save))
+        if (strlen(id) == 9 && only(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") && sys_is_installed(id))
+            n += (size_t)sprintf(out + n, "%s\"%s\"", n > 1 ? "," : "", id);
+    out[n++] = ']';
+    reply(q, 200, "application/json", out, n);
+done:
+    free(t);
+    free(out);
+}
+
+/* ---------- requests ---------- */
+
+/* Only an IP address or localhost: a web site that points its own name at the
+ * console (DNS rebinding) is turned away. */
+static int host_ok(const char *head) {
+    char h[128];
+    if (header(head, "Host", h, sizeof h) != 1) return 0;
+    h[strcspn(h, ":")] = 0;
+    return !strcmp(h, "localhost") || only(h, "0123456789.");
+}
+
+static int read_request(req_t *q) {
+    size_t n = 0;
+    char *end;
+    for (;;) {
+        ssize_t r = recv(q->fd, q->head + n, sizeof q->head - 1 - n, 0);
+        if (r <= 0) return -1;
+        n += (size_t)r;
+        q->head[n] = 0;
+        if ((end = strstr(q->head, "\r\n\r\n"))) break;
+        if (n + 1 >= sizeof q->head) return -1;
+    }
+    size_t body_at = (size_t)(end + 4 - q->head), have = n - body_at;
+    char len[24];
+    char target[URL_CAP + 512];
+    if (sscanf(q->head, "%7s %1535s", q->method, target) != 2) return -1;
+    char *qm = strchr(target, '?');
+    if (qm) *qm++ = 0;
+    if (strlen(target) >= sizeof q->path || (qm && strlen(qm) >= sizeof q->query)) return -1;
+    strcpy(q->path, target);
+    strcpy(q->query, qm ? qm : "");
+    size_t want = header(q->head, "Content-Length", len, sizeof len) == 1 ? strtoul(len, NULL, 10) : 0;
+    if (want >= sizeof q->body || have > want) return -1;
+    memcpy(q->body, q->head + body_at, have);
+    while (have < want) {
+        ssize_t r = recv(q->fd, q->body + have, want - have, 0);
+        if (r <= 0) return -1;
+        have += (size_t)r;
+    }
+    q->body[want] = 0;
+    end[2] = 0; /* the head alone from here on */
+    return 0;
+}
+
+static void route(req_t *q) {
+    int get = !strcmp(q->method, "GET") || !strcmp(q->method, "HEAD"), post = !strcmp(q->method, "POST");
+    const char *p = q->path;
+
+    if (!host_ok(q->head)) { reply_text(q, 403, "open this page by the console's IP address"); return; }
+
+    if (get && !strncmp(p, "/p/", 3)) {
+        size_t n = strlen(nonce);
+        if (!q->local || strncmp(p + 3, nonce, n) != 0 || strncmp(p + 3 + n, "/dl/", 4) != 0) {
+            reply_text(q, 403, "not for you");
+            return;
+        }
+        atomic_fetch_add(&proxying, 1);
+        proxy(q, p + 3 + n);
+        atomic_fetch_sub(&proxying, 1);
+        return;
+    }
+    if (get && !strcmp(p, "/")) { reply(q, 200, "text/html; charset=utf-8", page_start, (size_t)(page_end - page_start)); return; }
+    if (get && !strcmp(p, "/api/state")) { state(q); return; }
+    if (get && (!strcmp(p, "/api/library") || !strcmp(p, "/api/transfers"))) { pass_api(q, p); return; }
+    if (get && !strncmp(p, "/api/icon/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, p); return; }
+    if (get && !strcmp(p, "/api/log")) {
+        char *b = malloc(48 * 1024);
+        if (b) reply(q, 200, "text/plain; charset=utf-8", b, log_tail(b, 48 * 1024));
+        free(b);
+        return;
+    }
+    if (post) {
+        /* A page from another site cannot add this header without asking first. */
+        char x[8];
+        if (header(q->head, "X-Delos", x, sizeof x) != 1) { reply_text(q, 403, "missing X-Delos header"); return; }
+        if (!strcmp(p, "/api/config")) { save_config(q); return; }
+        if (!strcmp(p, "/api/install")) { install(q); return; }
+        if (!strcmp(p, "/api/installed")) { installed(q); return; }
+        if (!strcmp(p, "/api/pair/start")) { pair_start(q); return; }
+        if (!strcmp(p, "/api/pair/poll")) { pair_poll(q); return; }
+        if (!strcmp(p, "/api/quit")) {
+            reply_text(q, 200, "bye");
+            app_log("stopped by request");
+            shutdown(q->fd, SHUT_RDWR);
+            close(q->fd);
+            _exit(0);
+        }
+    }
+    reply_text(q, 404, "not found");
+}
+
+static void *serve(void *arg) {
+    req_t *q = arg;
+    if (read_request(q) == 0) route(q);
+    shutdown(q->fd, SHUT_WR);
+    close(q->fd);
+    free(q);
+    atomic_fetch_sub(&conns, 1);
+    return NULL;
+}
+
+/* ---------- start ---------- */
+
+static int listen_on(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    if (fd < 0) return -1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(APP_PORT);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 32) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* An older copy still running is asked to leave. */
+static int take_port(void) {
+    int fd = listen_on();
+    for (int i = 0; fd < 0 && i < 20; i++) {
+        if (i == 0) {
+            conf_t none = { 0 };
+            char base[48], err[128];
+            reply_t r;
+            snprintf(base, sizeof base, "http://127.0.0.1:%d", APP_PORT);
+            client_close(client_open("POST", base, "/api/quit", "X-Delos: 1\r\n", "", &none, &r, err, sizeof err));
+        }
+        usleep(250 * 1000);
+        fd = listen_on();
+    }
+    return fd;
+}
+
+int main(void) {
+    signal(SIGPIPE, SIG_IGN);
+    sys_boot();
+    mkdir(SYS_DATA_DIR, 0755);
+    char path[256];
+    snprintf(path, sizeof path, "%s/config.txt", SYS_DATA_DIR);
+    conf_load(path);
+
+    int ls = take_port();
+    if (ls < 0) {
+        app_log("port %d is taken (%s)", APP_PORT, strerror(errno));
+        sys_notify("Delos PS: could not open its port");
+        return 1;
+    }
+    snprintf(path, sizeof path, "%s/log.txt", SYS_DATA_DIR);
+    log_open(path);
+    app_log("delos-ps payload " APP_VERSION);
+
+    unsigned char rnd[16];
+    sys_random(rnd, sizeof rnd);
+    for (int i = 0; i < 16; i++) snprintf(nonce + i * 2, 3, "%02x", rnd[i]);
+    if (client_global_init() != 0) app_log("tls: could not start, https will not work");
+
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 512 * 1024);
+    pthread_t t;
+    if (pthread_create(&t, &at, init_worker, NULL) != 0) atomic_store(&init_state, 2);
+
+    char ip[64] = "", msg[160];
+    if (sys_lan_ip(ip, sizeof ip) != 0) snprintf(ip, sizeof ip, "<PS5 IP>");
+    snprintf(msg, sizeof msg, "Delos PS " APP_VERSION "\nhttp://%s:%d", ip, APP_PORT);
+    sys_notify(msg);
+    app_log("open http://%s:%d", ip, APP_PORT);
+    conf_t c;
+    conf_get(&c);
+    if (c.open_browser) {
+        snprintf(msg, sizeof msg, "http://127.0.0.1:%d/", APP_PORT);
+        sys_open_browser(msg);
+    }
+
+    for (;;) {
+        struct sockaddr_in peer;
+        socklen_t pl = sizeof peer;
+        int fd = accept(ls, (struct sockaddr *)&peer, &pl);
+        if (fd < 0) {
+            /* Rest mode takes the network away and can leave the listener dead. */
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            app_log("accept: %s, opening the port again", strerror(errno));
+            close(ls);
+            while ((ls = listen_on()) < 0) sleep(1);
+            continue;
+        }
+        struct timeval rt = { .tv_sec = 20 }, st = { .tv_sec = 600 }; /* the installer may pause for long */
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rt, sizeof rt);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &st, sizeof st);
+        req_t *q = atomic_load(&conns) < MAX_CONNS ? calloc(1, sizeof *q) : NULL;
+        if (!q) { close(fd); continue; }
+        q->fd = fd;
+        q->local = (ntohl(peer.sin_addr.s_addr) >> 24) == 127;
+        atomic_fetch_add(&conns, 1);
+        if (pthread_create(&t, &at, serve, q) != 0) {
+            atomic_fetch_sub(&conns, 1);
+            close(fd);
+            free(q);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+payload/third_party/
+payload/build/
+payload/delos-ps.elf
+payload/delos-ps-host
+server/delos-ps-server*
+server/server
+dist/
+__pycache__/

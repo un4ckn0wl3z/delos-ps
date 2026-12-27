@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delos PS</title>
+<style>
+:root{--bg:#0d0f13;--panel:#151920;--line:#252b35;--text:#d4d9e1;--dim:#8b94a4;--accent:#4a9eff;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 18px;background:#11141a;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+h1{font-size:18px;margin:0;color:#fff;flex:1}h2{font-size:16px;color:#fff;margin:0 0 10px}
+main{max-width:1100px;margin:0 auto;padding:18px 16px 60px}
+button,select,input{font:inherit;border-radius:8px;border:1px solid #2c3440;padding:9px 13px;background:#1d232d;color:var(--text);max-width:100%}
+input:not([type=checkbox]),select{background:#0b0d11;color:#fff}button{cursor:pointer}
+button.p{background:#2b6fd6;border-color:#2b6fd6;color:#fff}button:disabled{opacity:.5}
+button:focus,input:focus,select:focus{outline:3px solid var(--accent);outline-offset:1px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+label{display:block;color:var(--dim);font-size:14px;margin-bottom:10px}label input:not([type=checkbox]){display:block;width:100%;margin-top:3px}
+.d{color:var(--dim);font-size:14px}.w{color:#ffc163;font-size:14px}.g{color:#5fd38d}.b{color:#ff7a7a}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grow{flex:1;min-width:180px;overflow-wrap:anywhere}
+.item{display:flex;gap:14px;padding:12px 0;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap}
+.game{display:flex;gap:14px;align-items:flex-start}.game img,.ph{width:84px;height:84px;border-radius:9px;object-fit:cover;background:#1d232d;flex:none}
+.bar{height:7px;background:#262c36;border-radius:4px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:var(--accent)}
+#code{font-size:44px;letter-spacing:10px;color:#fff;font-weight:700}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;overflow:auto;margin:0}
+#msg{position:sticky;top:64px;z-index:1;background:#262d39;border:1px solid #3a4454;border-radius:9px;padding:11px 15px;margin-bottom:14px;color:#fff;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header><h1>Delos PS</h1><button id="b-games">Games</button><button id="b-set">Settings</button><button id="b-log">Log</button></header>
+<main>
+<div id="msg" hidden></div>
+<section id="moving" hidden></section>
+<div id="games">
+ <section class="row"><input id="q" class="grow" type="search" placeholder="Search" aria-label="Search">
+ <label style="margin:0">How to download <select id="route"><option value="proxy">Through this payload (proxy)</option><option value="http">System, plain http</option><option value="https">System, https</option></select></label></section>
+ <div id="list"></div>
+</div>
+<div id="set" hidden>
+ <section><h2>Server</h2>
+  <label>Address <input id="server" placeholder="https://ps.example.com:26490" autocapitalize="off" spellcheck="false"></label>
+  <label><input id="tls_verify" type="checkbox"> Check the server's certificate</label>
+  <details><summary class="d">More</summary>
+   <label>Plain http address, when it isn't on the same port <input id="http_server" autocapitalize="off" spellcheck="false"></label>
+   <label>Server IP, when the console's DNS can't find it <input id="host_ip" inputmode="decimal"></label>
+   <label><input id="open_browser" type="checkbox"> Open this page on the console when the payload starts</label>
+  </details>
+  <div class="row"><button class="p" id="save">Save</button><button id="pair">Pair with the server</button><span id="paired" class="d"></span></div>
+ </section>
+ <section id="pairing" hidden><h2>Type this code on the server's page, under Consoles</h2><div id="code"></div><p class="d">Waiting. The code lasts 10 minutes.</p></section>
+ <section><button id="quit">Stop the payload</button></section>
+</div>
+<section id="log" hidden><pre id="logtext"></pre></section>
+</main>
+<script>
+'use strict';
+var $=function(i){return document.getElementById(i)},st={},items=[],have={},codes={
+ '0x80a30002':'not enough free space','0x80a30004':'install the game itself first','0x80a3000a':'install the game itself first','0x80a3000c':'close the game first',
+ '0x80a3000d':'the package needs a newer firmware','0x80a3000f':'this update is for another game','0x80a30011':'the installed game is the wrong version for this update',
+ '0x80a30017':'this add-on needs its game','0x80a30008':'the package is broken','0x80a30009':'the package is the wrong type'};
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function size(n){var u=['B','KB','MB','GB','TB'],i=0;while(n>=1000&&i<4){n/=1000;i++}return(i>1?n.toFixed(1):Math.round(n))+' '+u[i]}
+var mt;function say(m,keep){$('msg').textContent=m;$('msg').hidden=!m;clearTimeout(mt);if(!keep)mt=setTimeout(function(){$('msg').hidden=true},9000)}
+function get(p){return fetch(p,{cache:'no-store'}).then(function(r){return r.text().then(function(t){return{s:r.status,t:t}})},function(){return{s:0,t:'The payload is not answering.'}})}
+function post(p,o){var b=Object.keys(o||{}).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&');
+ return fetch(p,{method:'POST',headers:{'X-Delos':'1'},body:b}).then(function(r){return r.text().then(function(t){return{s:r.status,t:t}})},function(){return{s:0,t:'The payload is not answering.'}})}
+function show(w){['games','set','log'].forEach(function(x){$(x).hidden=x!==w});if(w==='log')get('/api/log').then(function(r){$('logtext').textContent=r.t;$('logtext').scrollTop=1e9})}
+$('b-games').onclick=function(){show('games');load()};$('b-set').onclick=function(){show('set')};$('b-log').onclick=function(){show('log')};
+function state(){return get('/api/state').then(function(r){if(r.s!==200){say(r.t,1);return}st=JSON.parse(r.t);
+ ['server','http_server','host_ip'].forEach(function(k){$(k).value=st[k]});['tls_verify','open_browser'].forEach(function(k){$(k).checked=!!st[k]});
+ $('paired').textContent=st.has_key?'Paired':'Not paired yet';if(st.install===2)say('The console\'s install service did not start ('+st.install_code+'). See the log.',1)})}
+function save(){return post('/api/config',{server:$('server').value.trim(),http_server:$('http_server').value.trim(),host_ip:$('host_ip').value.trim(),tls_verify:$('tls_verify').checked?1:0,open_browser:$('open_browser').checked?1:0})}
+$('save').onclick=function(){save().then(function(r){say(r.s===200?'Saved.':r.t);state()})};
+var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(function(r){if(r.s!==200)return r;return post('/api/pair/start',{name:'PS5'})}).then(function(r){b.disabled=false;
+ if(r.s!==200){say(r.t,1);return}$('code').textContent=r.t;$('pairing').hidden=false;clearInterval(pt);pt=setInterval(function(){post('/api/pair/poll').then(function(x){
+  if(x.s===202||x.s===502||x.s===0)return;clearInterval(pt);$('pairing').hidden=true;if(x.s===200){say('Paired.');state().then(function(){show('games');load()})}else say(x.t,1)})},2500)})};
+$('quit').onclick=function(){if(confirm('Stop the payload?'+(st.proxying?' An install is going through it and will fail.':'')))post('/api/quit').then(function(){say('Stopped.',1)})};
+try{$('route').value=localStorage.route||'proxy'}catch(e){}
+$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;
+var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
+function load(){if(!st.server||!st.has_key){show('set');return}return get('/api/library').then(function(r){if(r.s===401){say('The server does not know this console any more. Pair it again.',1);show('set');return}
+ if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id)ids[i.title_id]=1});
+ return post('/api/installed',{t:Object.keys(ids).join(',')}).then(function(x){have={};if(x.s===200)JSON.parse(x.t).forEach(function(i){have[i]=1});draw()})})}
+function draw(){var s=$('q').value.trim().toLowerCase(),m={},order=[],L=$('list');L.textContent='';
+ items.forEach(function(i){var k=i.platform+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
+ order.forEach(function(k){var g=m[k];if(s&&!g.some(function(i){return(i.title+' '+i.title_id).toLowerCase().indexOf(s)>=0}))return;
+  var main=g.filter(function(i){return i.kind==='game'})[0]||g[0],pic=g.filter(function(i){return i.has_icon})[0],sec=el('section','game'),img=pic?el('img'):el('div','ph'),box=el('div','grow');
+  if(pic){img.loading='lazy';img.alt='';img.src='/api/icon/'+pic.id}sec.appendChild(img);sec.appendChild(box);box.appendChild(el('h2','',main.title));
+  var sub=el('div','d',main.platform+' · '+main.title_id+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);
+  g.forEach(function(i){var row=el('div','item'),t=el('div','grow',kinds[i.kind]+' '+(i.kind==='dlc'?i.title+' ':'')+(i.version||'')+' · '+size(i.size));if(i.warning)t.appendChild(el('div','w',warns[i.warning]));
+   var b=el('button',i.kind==='game'?'p':'','Install');b.onclick=function(){install(i,b)};row.appendChild(t);row.appendChild(b);box.appendChild(row)});L.appendChild(sec)});
+ if(!L.firstChild)L.appendChild(el('p','d',items.length?'Nothing matches.':'The server has no packages for you yet.'))}
+function install(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Install anyway?'))return;
+ if(i.kind==='game'&&have[i.title_id]&&!confirm(i.title+' is already on this console. Installing it again removes the installed copy and its updates first. Go on?'))return;
+ b.disabled=true;say('Handing '+i.title+' to the console…',1);post('/api/install',{id:i.id,route:$('route').value}).then(function(r){b.disabled=false;if(r.s!==200){say(r.t,1);return}
+  var j=JSON.parse(r.t);say(j.ok?'The console took it. Follow it under Downloads on the home screen.':'The console refused: '+(codes[j.code]?codes[j.code]+' ':'')+'('+j.code+')',!j.ok);moving()})}
+function moving(){if(!st.has_key||document.hidden)return;get('/api/transfers').then(function(r){if(r.s!==200)return;var now=Date.now()/1000,l=JSON.parse(r.t).transfers.filter(function(x){return x.open||x.got<x.size&&now-x.active<600}),M=$('moving');
+ M.textContent='';M.hidden=!l.length;l.forEach(function(x){M.appendChild(el('div','',x.title));M.appendChild(el('div','d',size(x.got)+' of '+size(x.size)+' · '+size(x.speed)+'/s · '+x.route));var b=el('div','bar'),i=el('i');i.style.width=(100*x.got/x.size)+'%';b.appendChild(i);M.appendChild(b)})})}
+state().then(load);setInterval(moving,3000);
+</script>
+</body>
+</html>

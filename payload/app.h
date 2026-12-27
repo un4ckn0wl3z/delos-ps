@@ -1,0 +1,62 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define APP_VERSION "0.1.0"
+#define APP_PORT    9777
+#define URL_CAP     1024
+
+/* ---- log.c ---- */
+void   log_open(const char *path);
+void   app_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+size_t log_tail(char *out, size_t cap);
+
+/* ---- conf.c ---- */
+typedef struct {
+    char server[256];      /* API + proxy, e.g. https://host:26491 */
+    char http_server[256]; /* plain http address for the "http" route */
+    char key[128];
+    char host_ip[64];      /* optional: connect here instead of asking DNS */
+    int  tls_verify;
+    int  open_browser;
+} conf_t;
+
+void conf_load(const char *path);
+void conf_get(conf_t *out);
+int  conf_set(const conf_t *in); /* 0, or -1 when it could not be saved */
+int  conf_apply(conf_t *c, const char *name, const char *value); /* -1: bad value */
+
+/* ---- client.c ---- */
+typedef struct client client_t;
+
+typedef struct {
+    int      status;
+    int64_t  length;             /* -1 when not given */
+    char     range[96];          /* Content-Range */
+    char     type[96];
+    char     modified[64];
+} reply_t;
+
+int       client_global_init(void);
+/* Sends one request and reads the reply's head. NULL on failure, reason in err. */
+client_t *client_open(const char *method, const char *base, const char *path,
+                      const char *headers, const char *body, const conf_t *c,
+                      reply_t *r, char *err, size_t errcap);
+int       client_read(client_t *c, void *buf, size_t n); /* >0, 0 at the end, -1 */
+void      client_close(client_t *c);
+
+/* ---- sys_ps5.c / sys_host.c ---- */
+extern const char *const SYS_DATA_DIR;
+void sys_boot(void);                       /* privileges; logs what it found */
+void sys_notify(const char *text);
+void sys_open_browser(const char *url);
+int  sys_lan_ip(char *out, size_t cap);
+int  sys_install_init(void);               /* 0 or Sony's code */
+int  sys_install(const char *url, const char *name);
+int  sys_is_installed(const char *title_id);
+void sys_random(void *p, size_t n);
+
+/* ---- page.S ---- */
+extern const char page_start[], page_end[];
+extern const char ca_start[], ca_end[]; /* PEM, NUL-terminated */

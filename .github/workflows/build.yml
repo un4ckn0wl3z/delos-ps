@@ -1,0 +1,52 @@
+name: build
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release: { description: Make a release of the version in VERSION, type: boolean, default: false }
+permissions:
+  contents: read
+env:
+  # The PS5 payload SDK at the commit that added firmware 14.42.
+  SDK_COMMIT: dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 llvm-18 unzip
+      - run: cd server && go vet ./... && go test ./...
+      - run: payload/get-deps.sh && python3 tests/e2e.py
+      - name: PS5 payload
+        run: |
+          git clone -q https://github.com/ps5-payload-dev/sdk /tmp/sdk && git -C /tmp/sdk checkout -q "$SDK_COMMIT"
+          make -s -C /tmp/sdk DESTDIR=/tmp/ps5 LLVM_CONFIG=llvm-config-18 install
+          make -s -C payload PS5_PAYLOAD_SDK=/tmp/ps5 LLVM_CONFIG=llvm-config-18
+      - name: Servers
+        run: |
+          V=$(cat VERSION); mkdir dist
+          for t in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+            o=${t%/*}; a=${t#*/}; x=; [ $o = windows ] && x=.exe
+            (cd server && CGO_ENABLED=0 GOOS=$o GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=$V" -o ../dist/delos-ps-server-$o-$a$x .)
+          done
+          cp payload/delos-ps.elf dist/
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: delos-ps, path: dist }
+  release:
+    if: inputs.release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: delos-ps, path: dist }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V=v$(cat VERSION)
+          gh release view "$V" >/dev/null 2>&1 && { echo "$V is out already: raise VERSION"; exit 1; }
+          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --generate-notes
