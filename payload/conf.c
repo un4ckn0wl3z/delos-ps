@@ -8,7 +8,7 @@
 
 /* name=value lines. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static conf_t cur = { .tls_verify = 1 };
+static conf_t cur = { .tls_verify = 1, .lines = 16 };
 static char   file[256];
 
 static int copy(char *dst, size_t cap, const char *v) {
@@ -37,6 +37,12 @@ int conf_apply(conf_t *c, const char *name, const char *v) {
     if (!strcmp(name, "pin")) return copy(c->pin, sizeof c->pin, v);
     if (!strcmp(name, "tls_verify")) { c->tls_verify = atoi(v) != 0; return 0; }
     if (!strcmp(name, "open_browser")) { c->open_browser = atoi(v) != 0; return 0; }
+    if (!strcmp(name, "lines")) {
+        int n = atoi(v);
+        if (n < 1 || n > MAX_LINES) return -1;
+        c->lines = n;
+        return 0;
+    }
     return 0; /* an unknown name is not an error */
 }
 
@@ -72,8 +78,8 @@ int conf_set(const conf_t *c) {
     FILE *f = fopen(tmp, "w");
     if (f) {
         chmod(tmp, 0600);
-        int ok = fprintf(f, "server=%s\nhttp_server=%s\nkey=%s\nhost_ip=%s\npin=%s\ntls_verify=%d\nopen_browser=%d\n",
-                         c->server, c->http_server, c->key, c->host_ip, c->pin, c->tls_verify, c->open_browser) > 0;
+        int ok = fprintf(f, "server=%s\nhttp_server=%s\nkey=%s\nhost_ip=%s\npin=%s\ntls_verify=%d\nopen_browser=%d\nlines=%d\n",
+                         c->server, c->http_server, c->key, c->host_ip, c->pin, c->tls_verify, c->open_browser, c->lines) > 0;
         if (fclose(f) == 0 && ok && rename(tmp, file) == 0) rc = 0;
     }
     pthread_mutex_unlock(&lock);

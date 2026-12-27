@@ -125,9 +125,11 @@ An IP address works. On the payload's page enter `https://<server IP>:26490`, tu
 
 | Way | Who downloads | Notes |
 |---|---|---|
-| proxy | the payload, over its own TLS | resumes by itself; the payload must keep running |
+| proxy | the payload, over its own TLS | several connections at once, the fastest when the server is far away; resumes by itself; the payload must keep running |
 | http | the system, straight from the server | not encrypted; the link opens that one file only |
 | https | the system, straight from the server | needs a certificate the console trusts |
+
+How many connections the proxy opens for one file is set on the payload's page under **Settings → More** (16 at first, 1 to 32). One connection on the console carries only so much per round trip, so a distant server stays slow without this. The log shows the speed of every request. The two system ways can't be sped up like this.
 
 ## Homebrew
 

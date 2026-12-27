@@ -19,7 +19,6 @@
 
 #define MAX_ELF      (64ll << 20)
 #define MAX_LIST     (12ll << 20)
-#define MAX_RESUMES  20
 #define PATH_CAP     512
 
 /* The whole of a small reply. NULL with the reason in err. */
@@ -188,45 +187,37 @@ static int make_parents(char *full, size_t from) {
     return 0;
 }
 
+typedef struct { int fd, wfail; } file_sink_t; /* wfail: errno of a failed write */
+
+static int to_file(void *ctx, const char *b, size_t n) {
+    file_sink_t *f = ctx;
+    for (size_t o = 0; o < n; ) {
+        if (atomic_load(&stop)) return -1;
+        ssize_t w = write(f->fd, b + o, n - o);
+        if (w <= 0) { f->wfail = w < 0 ? errno : ENOSPC; return -1; }
+        o += (size_t)w;
+    }
+    note((long long)n, 0);
+    return 0;
+}
+
 /* One file, by way of a .part beside it, so a running app never sees half of one. */
-static int get_file(const job_t *J, const char *dl, const char *rel, const char *full, long long size, long long mtime, char *buf, size_t bufcap,
+static int get_file(const job_t *J, const char *dl, const char *rel, const char *full, long long size, long long mtime,
                     char *err, size_t cap) {
-    char part[PATH_CAP * 2 + 16], url[URL_CAP + PATH_CAP * 3 + 16], range[64];
+    char part[PATH_CAP * 2 + 16], url[URL_CAP + PATH_CAP * 3 + 16];
     snprintf(part, sizeof part, "%s.part", full);
     int n = snprintf(url, sizeof url, "%s/file?p=", dl);
     url_encode(url + n, rel);
-    int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0755);
-    if (fd < 0) { snprintf(err, cap, "cannot write %.150s: %s", rel, strerror(errno)); return -1; }
-    long long at = 0;
-    int tries = 0, rc = -1;
-    while (!atomic_load(&stop)) {
-        if (at == size) { rc = 0; break; }
-        if (tries) sleep(tries < 5 ? 1 : 5);
-        snprintf(range, sizeof range, "Range: bytes=%lld-\r\n", at);
-        reply_t r;
-        client_t *up = client_open("GET", J->conf.server, url, at ? range : NULL, NULL, &J->conf, &r, err, cap);
-        if (up && (r.status != (at ? 206 : 200) || r.length != size - at)) {
-            snprintf(err, cap, "%.150s changed on the server (HTTP %d), start again", rel, r.status);
-            client_close(up);
-            break;
-        }
-        int k = -1, wfail = 0;
-        while (up && !atomic_load(&stop) && (k = client_read(up, buf, bufcap)) > 0) {
-            for (ssize_t w, o = 0; o < k; o += w)
-                if ((w = write(fd, buf + o, (size_t)(k - o))) <= 0) { wfail = 1; break; }
-            if (wfail) break;
-            at += k;
-            note(k, 0);
-            tries = 0;
-        }
-        client_close(up);
-        if (wfail) { snprintf(err, cap, "cannot write %.150s: %s", rel, strerror(errno)); break; }
-        if (at < size && ++tries > MAX_RESUMES) {
-            if (!*err) snprintf(err, cap, "the connection keeps dropping");
-            break;
-        }
+    file_sink_t f = { open(part, O_WRONLY | O_CREAT | O_TRUNC, 0755), 0 };
+    if (f.fd < 0) { snprintf(err, cap, "cannot write %.150s: %s", rel, strerror(errno)); return -1; }
+    char why[256] = "";
+    int rc = 0;
+    if (size > 0 && fetch_range(&J->conf, url, 0, size, "", to_file, &f, why, sizeof why) != size) {
+        rc = -1;
+        if (f.wfail) snprintf(err, cap, "cannot write %.150s: %s", rel, strerror(f.wfail));
+        else snprintf(err, cap, "%.150s: %.90s", rel, why);
     }
-    if (close(fd) != 0) rc = -1;
+    if (close(f.fd) != 0) rc = -1;
     struct timeval tv[2] = { { .tv_sec = (time_t)mtime }, { .tv_sec = (time_t)mtime } };
     if (rc == 0 && (utimes(part, tv) != 0 || rename(part, full) != 0)) {
         snprintf(err, cap, "cannot write %.150s: %s", rel, strerror(errno));
@@ -247,8 +238,8 @@ static void copy_one(const job_t *J, char err[256]) {
     snprintf(list_path, sizeof list_path, "%s", J->path);
     snprintf(dl, sizeof dl, "%s", J->path);
     *strrchr(dl, '/') = 0; /* /dl/<token>/files -> /dl/<token> */
-    size_t len = 0, bufcap = 256 * 1024, top = strcspn(J->dir + 1, "/") + 2;
-    char *buf = malloc(bufcap), *list = buf ? fetch(J->conf.server, list_path, &J->conf, MAX_LIST, &len, err, 256) : NULL;
+    size_t len = 0, top = strcspn(J->dir + 1, "/") + 2;
+    char *list = fetch(J->conf.server, list_path, &J->conf, MAX_LIST, &len, err, 256);
     if (!list) goto out;
 
     /* First the whole list: every path good, nothing in the way, enough room. */
@@ -300,7 +291,7 @@ static void copy_one(const job_t *J, char err[256]) {
                 goto out;
             }
             *err = 0;
-            if (get_file(J, dl, l + o, full, size, mtime, buf, bufcap, err, 256) != 0) {
+            if (get_file(J, dl, l + o, full, size, mtime, err, 256) != 0) {
                 if (atomic_load(&stop)) snprintf(err, 256, "stopped");
                 else if (!*err) snprintf(err, 256, "cannot write %.150s", l + o);
                 goto out;
@@ -314,7 +305,6 @@ static void copy_one(const job_t *J, char err[256]) {
     free(fetch(J->conf.server, list_path, &J->conf, 1024, &len, ignore, sizeof ignore));
 out:
     free(list);
-    free(buf);
 }
 
 static void *copy_worker(void *arg) {

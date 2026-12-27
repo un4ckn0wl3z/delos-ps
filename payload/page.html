@@ -52,6 +52,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
   <details><summary class="d">More</summary>
    <label>Plain http address, when it isn't on the same port <input id="http_server" autocapitalize="off" spellcheck="false"></label>
    <label>Server IP, when the console's DNS can't find it <input id="host_ip" inputmode="decimal"></label>
+   <label>Connections at once for one file <select id="lines"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>24</option><option>32</option></select></label>
    <label><input id="open_browser" type="checkbox"> Open this page on the console when the payload starts</label>
   </details>
   <div class="row"><button class="p" id="save">Save</button><button id="pair">Pair with the server</button><span id="paired" class="d"></span></div>
@@ -84,9 +85,9 @@ function post(p,o){var b=Object.keys(o||{}).map(function(k){return k+'='+encodeU
 function show(w){['games','set','log'].forEach(function(x){$(x).hidden=x!==w});if(w==='log')get('/api/log').then(function(r){$('logtext').textContent=r.t;$('logtext').scrollTop=1e9})}
 $('b-games').onclick=function(){show('games');load()};$('b-set').onclick=function(){show('set')};$('b-log').onclick=function(){show('log')};
 function state(){return get('/api/state').then(function(r){if(r.s!==200){say(r.t,1);return}st=JSON.parse(r.t);
- ['server','http_server','host_ip'].forEach(function(k){$(k).value=st[k]});['tls_verify','open_browser'].forEach(function(k){$(k).checked=!!st[k]});
+ ['server','http_server','host_ip','lines'].forEach(function(k){$(k).value=st[k]});['tls_verify','open_browser'].forEach(function(k){$(k).checked=!!st[k]});
  $('paired').textContent=st.has_key?'Paired':'Not paired yet';if(st.install===2)say('The console\'s install service did not start ('+st.install_code+'). See the log.',1)})}
-function save(){var a=$('server').value.trim();if(a&&a.indexOf('://')<0)$('server').value='http://'+a;return post('/api/config',{server:$('server').value.trim(),http_server:$('http_server').value.trim(),host_ip:$('host_ip').value.trim(),tls_verify:$('tls_verify').checked?1:0,open_browser:$('open_browser').checked?1:0})}
+function save(){var a=$('server').value.trim();if(a&&a.indexOf('://')<0)$('server').value='http://'+a;return post('/api/config',{server:$('server').value.trim(),http_server:$('http_server').value.trim(),host_ip:$('host_ip').value.trim(),lines:$('lines').value||16,tls_verify:$('tls_verify').checked?1:0,open_browser:$('open_browser').checked?1:0})}
 $('save').onclick=function(){save().then(function(r){say(r.s===200?'Saved.':r.t);state()})};
 var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(function(r){if(r.s!==200)return r;return post('/api/pair/start',{name:'PS5'})}).then(function(r){b.disabled=false;
  if(r.s!==200){say(r.t,1);return}$('code').textContent=r.t;$('pairing').hidden=false;clearInterval(pt);pt=setInterval(function(){post('/api/pair/poll').then(function(x){

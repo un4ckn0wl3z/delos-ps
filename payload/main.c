@@ -28,8 +28,6 @@
 
 #define REQ_CAP     (16 * 1024)
 #define MAX_CONNS   48
-#define COPY_CHUNK  (256 * 1024)
-#define MAX_RESUMES 20
 
 static char            nonce[33];
 static atomic_int      conns, proxying;
@@ -176,9 +174,11 @@ static void pass_api(req_t *q, const char *method, const char *path) {
     free(b);
 }
 
-/* GET/HEAD /p/<nonce>/dl/<token>/<name>: this console only. When the server's
- * connection drops in the middle, it is opened again from the byte reached, so
- * the system's installer never notices. */
+static int to_installer(void *fd, const char *b, size_t n) { return send_all(*(int *)fd, b, n); }
+
+/* GET/HEAD /p/<nonce>/dl/<token>/<name>: this console only. The file comes over several
+ * connections (fetch.c), which go on by themselves after a break, so the system's
+ * installer sees one steady download. */
 static void proxy(req_t *q, const char *path) {
     conf_t c;
     conf_get(&c);
@@ -188,66 +188,70 @@ static void proxy(req_t *q, const char *path) {
     app_log("proxy: %s range=%s %s", q->method, *want ? want : "-", name ? name : "");
     if (*want) snprintf(h, sizeof h, "Range: %s\r\n", want);
 
+    /* Size and range first; the bytes are asked for in pieces after that. The installer comes
+     * back for range after range, so the size is only asked once in a while: a file that has
+     * changed, or a link that was cancelled, shows in the pieces. */
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static struct { char path[URL_CAP], modified[64]; int64_t size; time_t at; } seen;
     reply_t r;
-    client_t *up = NULL;
-    for (int i = 0; i < 4 && !up; i++) {
-        if (i) sleep(1);
-        up = client_open(q->method, c.server, path, h, NULL, &c, &r, err, sizeof err);
+    long long from = -1, to = -1;
+    int got = sscanf(want, "bytes=%lld-%lld", &from, &to), known = 0;
+    pthread_mutex_lock(&lock);
+    if (got >= 1 && from >= 0 && from < seen.size && (got == 1 || to >= from) && time(NULL) - seen.at < 30 && !strcmp(seen.path, path) && !strchr(want, ',')) {
+        if (got == 1 || to >= seen.size) to = seen.size - 1;
+        memset(&r, 0, sizeof r);
+        r.status = 206;
+        r.length = to - from + 1;
+        snprintf(r.range, sizeof r.range, "bytes %lld-%lld/%lld", from, to, (long long)seen.size);
+        memcpy(r.modified, seen.modified, sizeof r.modified);
+        known = 1;
     }
-    if (!up) {
+    pthread_mutex_unlock(&lock);
+    client_t *up = NULL;
+    for (int i = 0; i < 4 && !up && !known; i++) {
+        if (i) sleep(1);
+        up = client_get("HEAD", path, h, &c, &r, err, sizeof err);
+    }
+    if (!up && !known) {
         app_log("proxy: %s", err);
         reply_text(q, 502, err);
         return;
     }
+    client_done(up, &c);
+    if (!known) {
+        const char *all = strchr(r.range, '/');
+        pthread_mutex_lock(&lock);
+        seen.size = r.status == 200 ? r.length : r.status == 206 && all ? strtoll(all + 1, NULL, 10) : 0;
+        seen.at = time(NULL);
+        snprintf(seen.path, sizeof seen.path, "%s", path);
+        memcpy(seen.modified, r.modified, sizeof seen.modified);
+        pthread_mutex_unlock(&lock);
+    }
+    int64_t at = 0, total = r.length;
+    int good = r.status == 200 || r.status == 206;
+    if (good && total < 0) { reply_text(q, 502, "the server did not say how large the file is"); return; }
+    if (r.status == 206) at = strtoll(r.range + strcspn(r.range, "0123456789"), NULL, 10);
+    if (!good) total = 0;
     char head[768];
     int m = snprintf(head, sizeof head,
                      "HTTP/1.1 %d %s\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n"
-                     "Connection: close\r\n",
-                     r.status, r.status == 206 ? "Partial Content" : r.status == 200 ? "OK" : "Error");
-    if (r.length >= 0) m += snprintf(head + m, sizeof head - (size_t)m, "Content-Length: %lld\r\n", (long long)r.length);
+                     "Connection: close\r\nContent-Length: %lld\r\n",
+                     r.status, r.status == 206 ? "Partial Content" : r.status == 200 ? "OK" : "Error", (long long)total);
     if (*r.range) m += snprintf(head + m, sizeof head - (size_t)m, "Content-Range: %s\r\n", r.range);
     if (*r.modified) m += snprintf(head + m, sizeof head - (size_t)m, "Last-Modified: %s\r\n", r.modified);
     m += snprintf(head + m, sizeof head - (size_t)m, "\r\n");
-
-    char *buf = malloc(COPY_CHUNK);
-    if (!buf || send_all(q->fd, head, (size_t)m) != 0) goto out;
-
-    int64_t at = 0, total = r.length, done = 0;
-    char modified[sizeof r.modified];
-    memcpy(modified, r.modified, sizeof modified);
-    if (r.status == 206) at = strtoll(r.range + strcspn(r.range, "0123456789"), NULL, 10);
-    int resumes = 0;
-    time_t began = time(NULL);
-    for (;;) {
-        int n = up ? client_read(up, buf, COPY_CHUNK) : -1;
-        if (n > 0) {
-            if (send_all(q->fd, buf, (size_t)n) != 0) break; /* the installer has what it wanted */
-            done += n;
-            resumes = 0;
-            continue;
-        }
-        if (n == 0 || total < 0 || done >= total || (r.status != 200 && r.status != 206)) break;
-        client_close(up);
-        up = NULL;
-        if (++resumes > MAX_RESUMES) {
-            app_log("proxy: gave up at byte %lld", (long long)(at + done));
-            break;
-        }
-        app_log("proxy: connection lost at byte %lld, resuming (%d)", (long long)(at + done), resumes);
-        sleep(resumes < 5 ? 1 : 5);
-        snprintf(h, sizeof h, "Range: bytes=%lld-%lld\r\n", (long long)(at + done), (long long)(at + total - 1));
-        reply_t again;
-        up = client_open("GET", c.server, path, h, NULL, &c, &again, err, sizeof err);
-        if (up && (again.status != 206 || again.length != total - done || strcmp(again.modified, modified) != 0)) {
-            app_log("proxy: %s (HTTP %d), stopping", again.status == 410 ? "cancelled" : "the file or link changed on the server", again.status);
-            break;
-        }
+    if (send_all(q->fd, head, (size_t)m) != 0 || !total || !strcmp(q->method, "HEAD")) {
+        if (!good) app_log("proxy: the server answered HTTP %d", r.status);
+        return;
     }
-    long secs = (long)(time(NULL) - began);
-    app_log("proxy: %s ended after %lld KB in %ld s", name ? name : "", (long long)(done / 1024), secs);
-out:
-    free(buf);
-    client_close(up);
+    struct timeval t0, t1;
+    gettimeofday(&t0, NULL);
+    int64_t done = fetch_range(&c, path, at, total, r.modified, to_installer, &q->fd, err, sizeof err);
+    gettimeofday(&t1, NULL);
+    double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_usec - t0.tv_usec) / 1e6;
+    app_log("proxy: %s %lld of %lld KB in %.1f s, %.1f MB/s, up to %d connections%s%s", name ? name : "", (long long)(done / 1024),
+            (long long)(total / 1024), secs, secs > 0 ? (double)done / 1e6 / secs : 0.0, c.lines, done < total ? ": " : "",
+            done < total ? (*err ? err : "the installer had enough") : "");
 }
 
 /* ---------- installing ---------- */
@@ -479,15 +483,15 @@ static void state(req_t *q) {
     json_str(ip, sizeof ip, c.host_ip);
     int n = snprintf(out, sizeof out,
                      "{\"version\":\"" APP_VERSION "\",\"server\":\"%s\",\"http_server\":\"%s\",\"host_ip\":\"%s\","
-                     "\"has_key\":%s,\"tls_verify\":%d,\"open_browser\":%d,\"install\":%d,\"install_code\":\"0x%08x\","
+                     "\"has_key\":%s,\"tls_verify\":%d,\"open_browser\":%d,\"lines\":%d,\"install\":%d,\"install_code\":\"0x%08x\","
                      "\"proxying\":%d}",
-                     s, hs, ip, *c.key ? "true" : "false", c.tls_verify, c.open_browser, atomic_load(&init_state),
+                     s, hs, ip, *c.key ? "true" : "false", c.tls_verify, c.open_browser, c.lines, atomic_load(&init_state),
                      (unsigned)atomic_load(&init_code), atomic_load(&proxying));
     reply(q, 200, "application/json", out, (size_t)n);
 }
 
 static void save_config(req_t *q) {
-    static const char *const names[] = { "server", "http_server", "key", "host_ip", "tls_verify", "open_browser" };
+    static const char *const names[] = { "server", "http_server", "key", "host_ip", "tls_verify", "open_browser", "lines" };
     conf_t c;
     conf_get(&c);
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {

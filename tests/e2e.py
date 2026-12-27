@@ -133,6 +133,37 @@ def flaky_loop():
         threading.Thread(target=pump, args=(b, a, flaky["after"]), daemon=True).start()
 threading.Thread(target=flaky_loop, daemon=True).start()
 
+# a server far away: 160 ms there and back, and no connection gets past 2 MB/s, as with the console's buffers
+def far_pump(a, b, back):
+    q, more = [], threading.Condition()
+    def out():
+        free = 0
+        while True:
+            with more:
+                while not q: more.wait()
+                t, d = q.pop(0)
+            t = max(t, free); time.sleep(max(0, t - time.time()))
+            if not d: break
+            if back: free = t + len(d) / 2e6
+            try: b.sendall(d)
+            except OSError: break
+        for s in (a, b):
+            try: s.shutdown(2)
+            except OSError: pass
+    threading.Thread(target=out, daemon=True).start()
+    while True:
+        try: d = a.recv(65536)
+        except OSError: d = b""
+        with more: q.append((time.time() + .08, d)); more.notify()
+        if not d: return
+        while len(q) > 6: time.sleep(.005)
+def far_loop():
+    l = socket.create_server(("127.0.0.1", 9927))
+    while True:
+        a, _ = l.accept(); b = socket.create_connection(("127.0.0.1", SP))
+        threading.Thread(target=far_pump, args=(a, b, False), daemon=True).start(); threading.Thread(target=far_pump, args=(b, a, True), daemon=True).start()
+threading.Thread(target=far_loop, daemon=True).start()
+
 hook = f"{W}/hook.py"
 open(hook, "w").write(f'''#!/usr/bin/env python3
 import hashlib, re, ssl, sys, urllib.request
@@ -233,10 +264,21 @@ try:
     check("progress is complete", len(t) == 3 and all(x["got"] == x["size"] for x in t), t)
     time.sleep(.3); h = S("/api/history")[1]["history"]
     check("history", len(h) == 3 and all(x["finished"] and x["console"] == "Living room" for x in h), h)
-    P("/api/config", f"server=https://localhost:{FP}")
+    P("/api/config", f"server=https://localhost:{FP}"); flaky["after"] = 400_000
     c, b, got = install("proxy")
     check("proxy survives a dropping line", got and got[2] == want and flaky["drops"] >= 4, (c, b, got, flaky))
     P("/api/config", f"server=https://localhost:{SP}")
+
+    took = {}
+    for scheme in ("http", "https"):
+        P("/api/config", f"server={scheme}://localhost:9927")
+        for n in (1, 8, 32):
+            P("/api/config", f"lines={n}"); t0 = time.time(); c, b, got = install("proxy"); took[scheme, n] = round(time.time() - t0, 1)
+            check(f"far away, {scheme}, {n} connections: every byte right", got and got[2] == want, (c, b, got))
+        check(f"far away, {scheme}: more connections, more speed", took[scheme, 8] * 2 < took[scheme, 1] and took[scheme, 32] < took[scheme, 8] + 1, took)
+    print("     seconds for 24 MB from far away:", took)
+    check("the number of connections is checked", P("/api/config", "lines=99")[0] == 400 and json.loads(P("/api/state")[1])["lines"] == 32)
+    P("/api/config", f"server=https://localhost:{SP}&lines=16")
 
     # ---- cancelling ---
     lk = req(plain, f"http://127.0.0.1:{SP}/api/link", f"id={g['id']}&route=http", headers={**B, "Content-Type": "application/x-www-form-urlencoded"})[1].decode().split("\n")[0]
@@ -272,7 +314,7 @@ try:
             if not j["busy"]: break
             time.sleep(.1)
         return r, j
-    P("/api/config", f"server=https://localhost:{FP}"); d0 = flaky["drops"]
+    P("/api/config", f"server=https://localhost:{FP}"); d0 = flaky["drops"]; flaky["after"] = 700_000
     r, j = copy(a["id"]); P("/api/config", f"server=https://localhost:{SP}")
     got = {n: open(f"{dest}/{n}", "rb").read() if os.path.exists(f"{dest}/{n}") else None for n in app}
     check("an app folder is copied whole, over a dropping line", got == app and j["error"] == "" and flaky["drops"] > d0, (r, j))

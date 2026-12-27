@@ -8,6 +8,7 @@
 #endif
 #define APP_PORT    9777
 #define URL_CAP     1024
+#define MAX_LINES   32
 
 /* ---- log.c ---- */
 void   log_open(const char *path);
@@ -23,6 +24,7 @@ typedef struct {
     char pin[65];          /* tls_verify off: the server's public key seen while pairing, sha256 */
     int  tls_verify;
     int  open_browser;
+    int  lines;            /* connections at once for one file, 1 to MAX_LINES */
 } conf_t;
 
 void conf_load(const char *path);
@@ -39,6 +41,7 @@ typedef struct {
     char     range[96];          /* Content-Range */
     char     type[96];
     char     modified[64];
+    int      keep;               /* the server leaves the connection open */
     char     cert[65];           /* sha256 of the server's public key, "" on http */
 } reply_t;
 
@@ -49,6 +52,20 @@ client_t *client_open(const char *method, const char *base, const char *path,
                       reply_t *r, char *err, size_t errcap);
 int       client_read(client_t *c, void *buf, size_t n); /* >0, 0 at the end, -1 */
 void      client_close(client_t *c);
+
+/* The same connection once more, after a body read to its end. */
+int       client_reusable(const client_t *c);
+int       client_again(client_t *c, const char *method, const char *path, const char *headers, reply_t *r); /* 0, or -1: close it */
+void      client_abort(client_t *c); /* from another thread: its reads fail from now on */
+
+/* ---- fetch.c ---- */
+/* client_open for GET and HEAD, on a connection left from before if there is one; client_done keeps it. */
+client_t *client_get(const char *method, const char *path, const char *headers, const conf_t *c, reply_t *r, char *err, size_t errcap);
+void      client_done(client_t *c, const conf_t *conf);
+/* Hands bytes at … at+total-1 of a file to sink, in order, over conf->lines connections, going on after
+ * breaks. Returns how many; fewer than total means err says why, or that sink answered other than 0. */
+int64_t   fetch_range(const conf_t *c, const char *path, int64_t at, int64_t total, const char *modified,
+                      int (*sink)(void *ctx, const char *b, size_t n), void *ctx, char *err, size_t errcap);
 
 /* ---- homebrew.c ---- */
 /* Hands an ELF to the console's own ELF loader. 0, or -1 with the reason in err. */

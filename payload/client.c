@@ -32,6 +32,8 @@ struct client {
     mbedtls_ssl_context ssl;
     int64_t left; /* body bytes to go, -1 = until close */
     size_t pos, len;
+    int keep;
+    char host[256], port[8];
     char buf[HEAD_CAP];
 };
 
@@ -205,25 +207,48 @@ static int read_head(client_t *c, reply_t *r) {
     *end = 0;
     c->pos = (size_t)(end + 4 - c->buf);
     if (sscanf(c->buf, "HTTP/%*d.%*d %d", &r->status) != 1) return -1;
-    char len[32] = "";
+    char len[32] = "", keep[32] = "";
     for (char *line = strstr(c->buf, "\r\n"); line; ) {
         line += 2;
         char *next = strstr(line, "\r\n");
         if (next) *next = 0;
         head_value(line, "Content-Length", len, sizeof len);
         head_value(line, "Content-Range", r->range, sizeof r->range);
+        head_value(line, "Connection", keep, sizeof keep);
         head_value(line, "Content-Type", r->type, sizeof r->type);
         head_value(line, "Last-Modified", r->modified, sizeof r->modified);
         line = next;
     }
     r->length = *len ? strtoll(len, NULL, 10) : -1;
+    r->keep = c->keep = !strcasecmp(keep, "keep-alive");
+    return 0;
+}
+
+static int request(client_t *c, const char *method, const char *path, const char *headers, const char *body, reply_t *r, char *err, size_t cap) {
+    char req[4096];
+    size_t blen = body ? strlen(body) : 0;
+    int n = snprintf(req, sizeof req, "%s %s HTTP/1.0\r\nHost: %s:%s\r\nUser-Agent: delos-ps/" APP_VERSION "\r\n%s", method, path,
+                     c->host, c->port, headers ? headers : "");
+    if (body && n > 0 && (size_t)n < sizeof req)
+        n += snprintf(req + n, sizeof req - (size_t)n,
+                      "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n", blen);
+    if (n > 0 && (size_t)n < sizeof req) n += snprintf(req + n, sizeof req - (size_t)n, "\r\n");
+    if (n <= 0 || (size_t)n >= sizeof req) {
+        snprintf(err, cap, "request too long");
+        return -1;
+    }
+    if (raw_write(c, req, (size_t)n) || (blen && raw_write(c, body, blen)) || read_head(c, r)) {
+        snprintf(err, cap, "%s closed the connection without an answer", c->host);
+        return -1;
+    }
+    c->left = !strcmp(method, "HEAD") ? 0 : r->length;
     return 0;
 }
 
 client_t *client_open(const char *method, const char *base, const char *path,
                       const char *headers, const char *body, const conf_t *conf,
                       reply_t *r, char *err, size_t cap) {
-    char host[256], port[8], req[4096];
+    char host[256], port[8];
     memset(r, 0, sizeof *r);
     r->length = -1;
     int tls;
@@ -266,27 +291,26 @@ client_t *client_open(const char *method, const char *base, const char *path,
             return NULL;
         }
     }
-    size_t blen = body ? strlen(body) : 0;
-    int n = snprintf(req, sizeof req,
-                     "%s %s HTTP/1.0\r\nHost: %s:%s\r\nUser-Agent: delos-ps/" APP_VERSION "\r\n%s", method, path,
-                     host, port, headers ? headers : "");
-    if (body && n > 0 && (size_t)n < sizeof req)
-        n += snprintf(req + n, sizeof req - (size_t)n,
-                      "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n", blen);
-    if (n > 0 && (size_t)n < sizeof req) n += snprintf(req + n, sizeof req - (size_t)n, "\r\n");
-    if (n <= 0 || (size_t)n >= sizeof req) {
-        snprintf(err, cap, "request too long");
+    snprintf(c->host, sizeof c->host, "%s", host);
+    snprintf(c->port, sizeof c->port, "%s", port);
+    if (request(c, method, path, headers, body, r, err, cap) != 0) {
         client_close(c);
         return NULL;
     }
-    if (raw_write(c, req, (size_t)n) || (blen && raw_write(c, body, blen)) || read_head(c, r)) {
-        snprintf(err, cap, "%s closed the connection without an answer", host);
-        client_close(c);
-        return NULL;
-    }
-    c->left = !strcmp(method, "HEAD") ? 0 : r->length;
     return c;
 }
+
+int client_reusable(const client_t *c) { return c->keep && c->left == 0 && c->pos >= c->len; }
+
+int client_again(client_t *c, const char *method, const char *path, const char *headers, reply_t *r) {
+    char err[256];
+    memset(r, 0, sizeof *r);
+    r->length = -1;
+    c->pos = c->len = 0;
+    return request(c, method, path, headers, NULL, r, err, sizeof err);
+}
+
+void client_abort(client_t *c) { shutdown(c->fd, SHUT_RDWR); }
 
 int client_read(client_t *c, void *buf, size_t n) {
     if (c->left == 0) return 0;

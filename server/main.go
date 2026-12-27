@@ -450,7 +450,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 			s.history.Finish(linkKey(tok))
 		}
 	}()
-	if s.settings.Get().LogRequests {
+	if s.settings.Get().LogRequests && r.Header.Get("X-Delos-Part") == "" { // the payload asks for a file in many pieces
 		log.Printf("dl %s %s tls=%v agent=%q %s", l.Route, req, r.TLS != nil, clip(r.UserAgent(), 80), it.File)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
