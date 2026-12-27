@@ -28,6 +28,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
 #pick{position:fixed;inset:0;background:#000b;z-index:9;display:flex;align-items:center;justify-content:center;padding:14px}
 #pick .box{background:var(--panel);border:1px solid #3a4454;border-radius:12px;padding:18px;width:100%;max-width:560px;max-height:94vh;overflow:auto}
 #pick select{display:block;width:100%;margin-top:3px}.dirs{max-height:32vh;overflow:auto;display:grid;gap:6px;margin-bottom:8px}.dirs button{text-align:left;overflow-wrap:anywhere}
+.adds{border-top:1px solid #262c36}.adds>summary{padding:14px 0;cursor:pointer}.adds>.item{padding-left:18px}
 </style>
 </head>
 <body>
@@ -92,7 +93,7 @@ var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(funct
   if(x.s===202||x.s===502||x.s===0)return;clearInterval(pt);$('pairing').hidden=true;if(x.s===200){say('Paired.');state().then(function(){show('games');load()})}else say(x.t,1)})},2500)})};
 $('quit').onclick=function(){if(confirm('Stop the payload?'+(st.proxying?' An install is going through it and will fail.':'')))post('/api/quit').then(function(){say('Stopped.',1)})};
 try{$('route').value=localStorage.route||'proxy'}catch(e){}
-$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=$('sys').onchange=function(){shown=60;draw()};var shown=60;
+$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=$('sys').onchange=function(){shown=60;draw()};var shown=60,opened={};
 var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload',rom:'ROM'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
 function load(){if(!st.server||!st.has_key){show('set');return}return get('/api/library').then(function(r){if(r.s===401){say('The server does not know this console any more. Pair it again.',1);show('set');return}
  if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id&&i.kind!=='app'&&i.kind!=='rom')ids[i.title_id]=1});
@@ -104,8 +105,10 @@ function draw(){var S=$('sys'),roms=items.filter(function(i){return i.kind==='ro
   var main=g.filter(function(i){return i.kind==='game'})[0]||g[0],pic=g.filter(function(i){return i.has_icon})[0],sec=el('section','game'),img=pic?el('img'):el('div','ph'),box=el('div','grow');
   if(pic){img.loading='lazy';img.alt='';img.src='/api/icon/'+pic.id}sec.appendChild(img);sec.appendChild(box);box.appendChild(el('h2','',main.title));
   var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'||main.kind==='rom'?'':main.title_id,main.year].filter(Boolean).join(' · ')+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);if(main.kind==='rom'||main.kind==='game'&&!main.homebrew)about(main,box);
+  var adds=g.filter(function(i){return i.kind==='dlc'}),into=box;if(adds.length>2){var bad=adds.filter(function(i){return i.warning}).length;into=el('details','adds');into.appendChild(el('summary','','Add-ons ('+adds.length+') · '+size(adds.reduce(function(a,i){return a+i.size},0))+(bad?' · '+bad+' incomplete or still downloading':'')));
+   into.open=k in opened?opened[k]:!!s&&(main.title+' '+main.title_id).toLowerCase().indexOf(s)<0;into.firstChild.onclick=function(){opened[k]=!this.parentNode.open}}
   g.forEach(function(i){var row=el('div','item'),t=el('div','grow',kinds[i.kind]+' '+(i.kind==='dlc'?i.title+' ':'')+(i.version||'')+' · '+size(i.size));if(i.warning)t.appendChild(el('div','w',warns[i.warning]));
-   var b=el('button',i.kind==='rom'||i.kind==='game'||i.kind==='app'||i.kind==='payload'?'p':'',i.kind==='payload'?'Run':i.kind==='app'?'Copy':i.kind==='rom'?'Download':'Install');b.onclick=function(){(i.kind==='payload'?run:i.kind==='app'?copy:i.kind==='rom'?rom:install)(i,b)};row.appendChild(t);row.appendChild(b);if(i.kind==='rom'&&keep('always:'+i.title_id)){var c=el('button','','Folder…');c.more=1;c.onclick=function(){rom(i,c)};row.appendChild(c)}box.appendChild(row)});L.appendChild(sec)});
+   var b=el('button',i.kind==='rom'||i.kind==='game'||i.kind==='app'||i.kind==='payload'?'p':'',i.kind==='payload'?'Run':i.kind==='app'?'Copy':i.kind==='rom'?'Download':'Install');b.onclick=function(){(i.kind==='payload'?run:i.kind==='app'?copy:i.kind==='rom'?rom:install)(i,b)};row.appendChild(t);row.appendChild(b);if(i.kind==='rom'&&keep('always:'+i.title_id)){var c=el('button','','Folder…');c.more=1;c.onclick=function(){rom(i,c)};row.appendChild(c)}if(i.kind==='dlc'&&into!==box&&!into.parentNode)box.appendChild(into);(i.kind==='dlc'?into:box).appendChild(row)});L.appendChild(sec)});
  if(count>shown){var M=el('button','','Show more ('+(count-shown)+' left)');M.onclick=function(){shown+=100;draw()};L.appendChild(M)}
  if(!L.firstChild)L.appendChild(el('p','d',items.length?'Nothing matches.':'The server has no packages for you yet.'))}
 function install(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Install anyway?'))return;
