@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define REQ_CAP     (16 * 1024)
@@ -145,13 +146,13 @@ static void auth_header(const conf_t *c, char *out, size_t cap) {
 }
 
 /* Passes one API call through and copies the answer. */
-static void pass_api(req_t *q, const char *path) {
+static void pass_api(req_t *q, const char *method, const char *path) {
     conf_t c;
     conf_get(&c);
     char h[256], err[256] = "";
     auth_header(&c, h, sizeof h);
     reply_t r;
-    client_t *up = client_open("GET", c.server, path, h, NULL, &c, &r, err, sizeof err);
+    client_t *up = client_open(method, c.server, path, h, !strcmp(method, "POST") ? "" : NULL, &c, &r, err, sizeof err);
     if (!up) {
         app_log("server: %s", err);
         reply_text(q, 502, err);
@@ -216,6 +217,7 @@ static void proxy(req_t *q, const char *path) {
     memcpy(modified, r.modified, sizeof modified);
     if (r.status == 206) at = strtoll(r.range + strcspn(r.range, "0123456789"), NULL, 10);
     int resumes = 0;
+    time_t began = time(NULL);
     for (;;) {
         int n = up ? client_read(up, buf, COPY_CHUNK) : -1;
         if (n > 0) {
@@ -237,10 +239,12 @@ static void proxy(req_t *q, const char *path) {
         reply_t again;
         up = client_open("GET", c.server, path, h, NULL, &c, &again, err, sizeof err);
         if (up && (again.status != 206 || again.length != total - done || strcmp(again.modified, modified) != 0)) {
-            app_log("proxy: the file or link changed on the server (HTTP %d), stopping", again.status);
+            app_log("proxy: %s (HTTP %d), stopping", again.status == 410 ? "cancelled" : "the file or link changed on the server", again.status);
             break;
         }
     }
+    long secs = (long)(time(NULL) - began);
+    app_log("proxy: %s ended after %lld KB in %ld s", name ? name : "", (long long)(done / 1024), secs);
 out:
     free(buf);
     client_close(up);
@@ -567,8 +571,8 @@ static void route(req_t *q) {
     }
     if (get && !strcmp(p, "/")) { reply(q, 200, "text/html; charset=utf-8", page_start, (size_t)(page_end - page_start)); return; }
     if (get && !strcmp(p, "/api/state")) { state(q); return; }
-    if (get && (!strcmp(p, "/api/library") || !strcmp(p, "/api/transfers"))) { pass_api(q, p); return; }
-    if (get && !strncmp(p, "/api/icon/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, p); return; }
+    if (get && (!strcmp(p, "/api/library") || !strcmp(p, "/api/transfers"))) { pass_api(q, "GET", p); return; }
+    if (get && !strncmp(p, "/api/icon/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, "GET", p); return; }
     if (get && !strcmp(p, "/api/copy")) {
         char b[1024];
         reply(q, 200, "application/json", b, copy_state(b, sizeof b));
@@ -589,6 +593,13 @@ static void route(req_t *q) {
         if (!strcmp(p, "/api/run")) { homebrew(q, 1); return; }
         if (!strcmp(p, "/api/copy")) { homebrew(q, 0); return; }
         if (!strcmp(p, "/api/copy/cancel")) { copy_cancel(); reply_text(q, 200, "ok"); return; }
+        if (!strcmp(p, "/api/cancel")) {
+            char key[40], path[96];
+            if (form(q->body, "key", key, sizeof key) != 1 || !only(key, "0123456789abcdef")) { reply_text(q, 400, "bad request"); return; }
+            snprintf(path, sizeof path, "/api/transfers/%s/cancel", key);
+            pass_api(q, "POST", path);
+            return;
+        }
         if (!strcmp(p, "/api/installed")) { installed(q); return; }
         if (!strcmp(p, "/api/pair/start")) { pair_start(q); return; }
         if (!strcmp(p, "/api/pair/poll")) { pair_poll(q); return; }

@@ -64,7 +64,7 @@ The games shown are made up.
 | Library | several folders; each user sees all or some of them; games grouped with their updates and add-ons; half-downloaded files are flagged |
 | Homebrew | libraries of their own for packages, `.elf` payloads and app folders |
 | Consoles | paired with a six-digit code; each has its own key that you can remove |
-| Installs | progress, history, signed links that expire |
+| Installs | progress, cancel, history, signed links that expire |
 | Torrents | add a magnet or `.torrent` through your rtorrent |
 | HTTPS | on the same port as http; Let's Encrypt through Cloudflare DNS |
 | Upkeep | logs, restart from the web page, self-update from GitHub releases |

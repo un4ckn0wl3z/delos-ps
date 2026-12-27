@@ -45,3 +45,6 @@ func (s Signer) Check(tok string) (Link, bool) {
 	}
 	return Link{p[0], p[1], string(user), time.Unix(exp, 0)}, true
 }
+
+// linkKey names a link in lists and files without giving it away.
+func linkKey(tok string) string { return hashKey(tok)[:24] }

@@ -206,6 +206,18 @@ try:
     check("proxy survives a dropping line", got and got[2] == want and flaky["drops"] >= 4, (c, b, got, flaky))
     P("/api/config", f"server=https://localhost:{SP}")
 
+    # ---- cancelling ---
+    lk = req(plain, f"http://127.0.0.1:{SP}/api/link", f"id={g['id']}&route=http", headers={**B, "Content-Type": "application/x-www-form-urlencoded"})[1].decode().split("\n")[0]
+    cs = socket.create_connection(("127.0.0.1", SP)); cs.sendall(f"GET {lk} HTTP/1.0\r\n\r\n".encode()); n = len(cs.recv(65536)); time.sleep(.5)
+    kx = next(x["key"] for x in json.loads(P("/api/transfers")[1])["transfers"] if x["open"])
+    check("cancel from the console's page", P("/api/cancel", f"key={kx}")[0] == 200 and P("/api/cancel", "key=00")[0] == 404)
+    cs.settimeout(10)
+    try:
+        while (d := cs.recv(1 << 20)): n += len(d)
+    except ConnectionError: pass
+    check("a cancelled download stops, its link is dead, it leaves the list", n < g["size"] and req(plain, f"http://127.0.0.1:{SP}{lk}")[0] == 410 and kx not in P("/api/transfers")[1], n)
+    check("the history says so", S("/api/history")[1]["history"][0].get("cancelled") is True)
+
     # ---- homebrew ---
     check("payloads outside a homebrew library are left alone", not any(i["file"] == "stray.elf" for i in S("/api/library")[1]["items"]))
     S("/api/admin/libraries", {"name": "Homebrew", "path": brew})

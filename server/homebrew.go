@@ -140,7 +140,7 @@ func (s *Server) serveApp(w http.ResponseWriter, r *http.Request, tok string, l 
 		defer s.xfers.end(x)
 		if r.URL.Query().Get("done") == "1" {
 			s.xfers.finish(x)
-			s.history.Finish(hashKey(tok)[:24])
+			s.history.Finish(linkKey(tok))
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -164,7 +164,7 @@ func (s *Server) serveApp(w http.ResponseWriter, r *http.Request, tok string, l 
 			w.Header().Set("Content-Type", "application/octet-stream")
 			http.ServeContent(w, r, "", time.Unix(a.mtime, 0), &counted{f: f, on: func(off, n int64) {
 				s.xfers.add(x, a.at+off, min(n, max(0, a.size-off)))
-			}})
+			}, off: func() bool { return s.xfers.stopped(x) }})
 			return
 		}
 		http.NotFound(w, r)

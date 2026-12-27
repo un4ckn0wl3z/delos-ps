@@ -19,6 +19,8 @@ type Install struct {
 	Size     int64  `json:"size"`
 	Finished int64  `json:"finished"` // every byte has gone out; 0 = not (yet)
 
+	Cancelled bool `json:"cancelled,omitempty"` // its link no longer works
+
 	Tok string `json:"tok"` // a hash of the link, to match its transfer
 }
 
@@ -55,6 +57,31 @@ func (h *History) Finish(tok string) {
 			_ = writeJSONFile(h.file, h.list)
 		}
 	}
+}
+
+// Cancel ends an install's link for good. user "" = anyone's (an admin).
+func (h *History) Cancel(key, user string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.list {
+		if x := &h.list[i]; x.Tok == key && (user == "" || x.User == user) {
+			x.Cancelled = true
+			_ = writeJSONFile(h.file, h.list)
+			return true
+		}
+	}
+	return false
+}
+
+func (h *History) IsCancelled(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := len(h.list) - 1; i >= 0; i-- {
+		if h.list[i].Tok == key {
+			return h.list[i].Cancelled
+		}
+	}
+	return false
 }
 
 // List: newest first; user "" = everyone's.

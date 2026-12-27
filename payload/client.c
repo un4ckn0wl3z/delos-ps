@@ -101,6 +101,21 @@ static int raw_read(client_t *c, void *b, size_t n) {
 static int dial_addr(const struct sockaddr *sa, socklen_t len) {
     int fd = socket(sa->sa_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+    /* A seedbox is often 200 ms away, and one connection carries at most a buffer per round
+     * trip: 64 KB would be 0.3 MB/s. Asked for before connecting, as the window scale is fixed then. */
+    static int told;
+    int have = 0;
+    socklen_t hl = sizeof have;
+    getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &have, &hl);
+    for (int want = 8 << 20; want > have; want /= 2)
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof want) == 0) break;
+    if (!told) {
+        int now = 0;
+        hl = sizeof now;
+        getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &now, &hl);
+        app_log("net: receive buffer %d KB (was %d)", now / 1024, have / 1024);
+        told = 1;
+    }
     int fl = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     if (connect(fd, sa, len) != 0) {

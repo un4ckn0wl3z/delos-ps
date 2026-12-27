@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -207,6 +208,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/transfers", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"transfers": s.xfers.list(whose(r))})
 	}))
+	mux.HandleFunc("POST /api/transfers/{key}/cancel", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		if !s.history.Cancel(key, whose(r)) {
+			httpErr(w, 404, "no such install")
+			return
+		}
+		s.xfers.Cancel(key, whose(r))
+		log.Printf("install: %s cancelled one (from %s)", userOf(r), clientAddr(r))
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("GET /api/history", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"history": s.history.List(whose(r))})
 	}))
@@ -331,7 +342,7 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		console = s.devices.Name(key)
 	}
 	s.history.Add(Install{T: time.Now().Unix(), User: user, Console: console, Title: it.Title, TitleID: it.TitleID, Kind: it.Kind,
-		Version: it.Version, Route: route, Size: it.Size, Tok: hashKey(tok)[:24]})
+		Version: it.Version, Route: route, Size: it.Size, Tok: linkKey(tok)})
 	log.Printf("install: %s asked for %s (%s) by %s", user, it.File, it.TitleID, route)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprintf(w, "/dl/%s/%s\n%s\n%s\n", tok, name, it.TitleID, strings.Join(strings.Fields(it.Title), " "))
@@ -343,9 +354,13 @@ type counted struct {
 	f   *os.File
 	pos int64
 	on  func(off, n int64)
+	off func() bool // cancelled?
 }
 
 func (c *counted) Read(p []byte) (int, error) {
+	if c.off() {
+		return 0, errors.New("cancelled")
+	}
 	n, err := c.f.Read(p)
 	c.on(c.pos, int64(n))
 	c.pos += int64(n)
@@ -363,6 +378,10 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	l, ok := s.links.Check(tok)
 	if !ok {
 		http.Error(w, "link expired", http.StatusForbidden)
+		return
+	}
+	if s.history.IsCancelled(linkKey(tok)) {
+		http.Error(w, "cancelled", http.StatusGone)
 		return
 	}
 	it := s.item(l.User, l.Item)
@@ -389,7 +408,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	x := s.xfers.begin(tok, it, l, r.UserAgent(), req)
 	defer func() {
 		if s.xfers.end(x) {
-			s.history.Finish(hashKey(tok)[:24])
+			s.history.Finish(linkKey(tok))
 		}
 	}()
 	if s.settings.Get().LogRequests {
@@ -397,5 +416,5 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "", st.ModTime(), &counted{f: f, on: func(off, n int64) { s.xfers.add(x, off, n) }})
+	http.ServeContent(w, r, "", st.ModTime(), &counted{f: f, on: func(off, n int64) { s.xfers.add(x, off, n) }, off: func() bool { return s.xfers.stopped(x) }})
 }

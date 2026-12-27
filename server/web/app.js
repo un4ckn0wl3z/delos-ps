@@ -126,10 +126,11 @@ async function activityPage(box) {
   const load = async () => {
     const [t, h] = await Promise.all([api('api/transfers'), api('api/history')]);
     const live = t.transfers.filter(x => x.open || (x.got < x.size && Date.now() / 1000 - x.active < 600));
-    now.replaceChildren(live.length ? el('div', { class: 'list' }, live.map(x => el('div', {}, el('div', { class: 'grow' }, x.title, el('div', { class: 'small dim' }, (me.admin ? x.user + ' · ' : '') + 'by ' + x.route + ' · ' + size(x.got) + ' of ' + size(x.size) + ' · ' + size(x.speed) + '/s · ' + x.requests + ' requests'),
-      el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * x.got / x.size).toFixed(1) + '%' })))))) : el('p', { class: 'empty' }, 'Nothing is downloading.'));
+    now.replaceChildren(live.length ? el('div', { class: 'list' }, live.map(x => el('div', {}, el('div', { class: 'grow' }, x.title, el('div', { class: 'small dim' }, (me.admin ? x.user + ' · ' : '') + 'by ' + x.route + ' · ' + size(x.got) + ' of ' + size(x.size) + ' · ' + size(x.speed) + '/s · ' + x.requests + ' requests' + (x.open ? '' : ' · waiting for the console')),
+      el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * x.got / x.size).toFixed(1) + '%' }))),
+      el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Cancel ' + x.title + '? The console may keep a failed entry under Downloads; delete it there.')) return; await api('api/transfers/' + x.key + '/cancel', {}); await load(); }) }, 'Cancel')))) : el('p', { class: 'empty' }, 'Nothing is downloading.'));
     past.replaceChildren(h.history.length ? el('div', { class: 'list' }, h.history.slice(0, 100).map(x => el('div', {}, el('div', { class: 'grow' }, x.title + ' ', el('span', { class: 'badge' }, kinds[x.kind] + ' ' + x.version), el('div', { class: 'small dim' }, when(x.t) + ' · ' + (me.admin ? x.user + ' · ' : '') + (x.console || 'console') + ' · by ' + x.route)),
-      x.finished ? el('span', { class: 'good small' }, 'all sent') : el('span', { class: 'dim small' }, 'not finished')))) : el('p', { class: 'empty' }, 'No installs yet.'));
+      x.finished ? el('span', { class: 'good small' }, 'all sent') : x.cancelled ? el('span', { class: 'dim small' }, 'cancelled') : el('span', { class: 'dim small' }, 'not finished')))) : el('p', { class: 'empty' }, 'No installs yet.'));
   };
   box.append(el('section', {}, el('h2', {}, 'Downloading now'), now), el('section', {}, el('h2', {}, 'Installs'), past));
   await load(); every(3000, load);

@@ -11,6 +11,7 @@ type span struct{ a, b int64 }
 // Transfer follows one install link: which bytes of the file have gone out, and
 // how the console asked for them (which is what this proof of concept is for).
 type Transfer struct {
+	Key      string `json:"key"` // names it without giving the link away
 	ID       string `json:"id"`
 	Title    string `json:"title"`
 	TitleID  string `json:"title_id"`
@@ -26,6 +27,8 @@ type Transfer struct {
 	LastReq  string `json:"last_request"`
 	Started  int64  `json:"started"`
 	Active   int64  `json:"active"`
+
+	Stopped bool `json:"-"` // cancelled: reads fail from now on
 
 	spans []span
 	ticks [6]struct{ sec, n int64 }
@@ -53,7 +56,7 @@ func (t *Transfers) begin(tok string, it *Item, l Link, agent, req string) *Tran
 			}
 			delete(t.m, oldest)
 		}
-		x = &Transfer{ID: it.ID, Title: it.Title, TitleID: it.TitleID, Route: l.Route, User: l.User, Size: it.Size, Started: now}
+		x = &Transfer{Key: linkKey(tok), ID: it.ID, Title: it.Title, TitleID: it.TitleID, Route: l.Route, User: l.User, Size: it.Size, Started: now}
 		t.m[tok] = x
 	}
 	x.Requests++
@@ -98,6 +101,23 @@ func (t *Transfers) add(x *Transfer, off, n int64) {
 	x.cover(off, off+n)
 }
 
+// Cancel stops what is going out for a link. user "" = anyone's (an admin).
+func (t *Transfers) Cancel(key, user string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, x := range t.m {
+		if x.Key == key && (user == "" || x.User == user) {
+			x.Stopped = true
+		}
+	}
+}
+
+func (t *Transfers) stopped(x *Transfer) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return x.Stopped
+}
+
 // finish: the console says it has the whole thing (files it already had weren't sent).
 func (t *Transfers) finish(x *Transfer) {
 	t.mu.Lock()
@@ -131,7 +151,7 @@ func (t *Transfers) list(user string) []Transfer {
 	now := time.Now().Unix()
 	out := make([]Transfer, 0, len(t.m))
 	for _, x := range t.m {
-		if user != "" && x.User != user {
+		if x.Stopped || user != "" && x.User != user {
 			continue
 		}
 		c := *x
