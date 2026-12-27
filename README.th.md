@@ -10,13 +10,14 @@
 เก็บ package PS4 / PS5 ของคุณเองไว้บน seedbox แล้วติดตั้งลงเครื่องผ่านเน็ต Delos PS เป็นพี่น้องของ [Delos](https://github.com/un4ckn0wl3z/delos) และใช้โค้ดส่วนผู้ใช้, HTTPS, rtorrent, log และอัปเดตร่วมกัน
 
 > [!NOTE]
-> **ยังเป็นช่วงแรก (0.6)** รันบน PS5 จริงแล้ว แต่ลองแค่เฟิร์มแวร์ **14.42** เฟิร์มแวร์อื่นอาจใช้ได้ แต่ยังไม่มีใครลอง
+> **ยังเป็นช่วงแรก (0.7)** รันบน PS5 จริงแล้ว แต่ลองแค่เฟิร์มแวร์ **14.42** เฟิร์มแวร์อื่นอาจใช้ได้ แต่ยังไม่มีใครลอง
 >
 > | บน PS5 เฟิร์มแวร์ 14.42 | |
 > |---|---|
 > | payload, จับคู่, ดูคลังเกม | ใช้ได้ |
 > | ติดตั้ง package PS5 ผ่าน http | ใช้ได้ |
 > | proxy | ใช้ได้ ความเร็ว 12 ถึง 17 MB/s จาก seedbox ที่อยู่ไกล เมื่อดึงหลายเส้น (0.5 ขึ้นไป) ก่อนหน้านั้นราว 1 MB/s |
+> | แอป Windows ทั้งสองโหมด | ทดสอบกับ payload ที่ build บน Linux ยังไม่ได้ลองกับ PS5 จริง |
 > | ROM, https, ปุ่ม **Run** กับ **Copy** ของ homebrew, package PS4, อัปเดต และ DLC | ทดสอบบน Linux เท่านั้น |
 
 ทำไว้สำหรับ package จากเกมที่คุณเป็นเจ้าของ และ homebrew ทั้ง package, payload และแอปแบบโฟลเดอร์ ตัวเครื่องต้อง jailbreak และโหลด kstuff เองก่อน โปรเจ็คนี้ไม่ได้ทำส่วนนั้น
@@ -27,6 +28,7 @@
 
 - **Server** (`server/`, Go, ไฟล์เดียว) รันบน seedbox
 - **Payload** (`payload/`, C, `delos-ps.elf`) รันบน PS5 เปิดหน้าเว็บที่พอร์ต 9777 แล้วส่ง package ให้ตัวติดตั้งของระบบโดยตรง ไม่ต้องเก็บไฟล์ไว้ในเครื่องก่อน
+- **แอป Windows** (`pc/`, Rust + Dioxus) มีหรือไม่มีก็ได้ โหลดไฟล์มาที่ PC แล้วส่งให้ PS5 ผ่านเน็ตในบ้าน
 
 ## ภาพหน้าจอ
 
@@ -74,6 +76,7 @@
 | ข้อมูลเกม | เรื่องย่อ ปี แนวเกม คะแนน และภาพจาก IGDB ส่วนปก ROM ไม่ต้องใช้ key |
 | เครื่อง PS5 | จับคู่ด้วยรหัส 6 หลัก แต่ละเครื่องมีกุญแจของตัวเอง ถอนออกได้ และแสดงเกมที่ลงแล้ว เวอร์ชัน กับพื้นที่ว่าง |
 | สั่งลงจากที่ไหนก็ได้ | ส่ง package ไปที่ PS5 จากหน้าเว็บของ server |
+| แอป Windows | คิวบน PC ที่สั่งลง PS5 ให้ เลือกส่งสดหรือโหลดให้ครบก่อนก็ได้ |
 | ไฟล์บีบอัด | แตก `.zip`, `.rar`, `.7z` ให้หลังโหลดเสร็จ รวมแบบแยกเป็นส่วน |
 | ตรวจไฟล์ | ตรวจว่า package และไฟล์บีบอัดเสียหรือไม่ |
 | แจ้งเตือน | Discord และ Telegram |
@@ -82,7 +85,7 @@
 | เบราว์เซอร์ | extension และ userscript ที่ส่งไฟล์ไปโหลดบน server |
 | ไฟล์ | แอดมินย้าย เปลี่ยนชื่อ และลบไฟล์ในคลังได้ มีถังขยะ |
 | HTTPS | ใช้พอร์ตเดียวกับ http ขอใบรับรอง Let's Encrypt ผ่าน DNS ของ Cloudflare |
-| ดูแลระบบ | ดู log, restart จากหน้าเว็บ และอัปเดตตัวเองจาก GitHub releases |
+| ดูแลระบบ | ดู log, restart จากหน้าเว็บ อัปเดตตัวเองจาก GitHub releases และมี image สำหรับ Docker |
 
 ## ติดตั้ง
 
@@ -102,6 +105,27 @@ BINARY=./delos-ps-server-linux-amd64 PKG_ROOT=~/torrents/rtorrent bash install.s
 ```
 
 พอเสร็จจะแสดงที่อยู่เว็บกับรหัสผ่านแอดมิน ไม่ต้องใช้สิทธิ์ root
+
+### Server บน Docker
+
+สำหรับเครื่องของคุณเองหรือ VPS ทั้ง x86-64 และ ARM64 ส่วน seedbox แบบแชร์มักไม่มี Docker ให้ใช้คำสั่งด้านบนแทน
+
+```bash
+mkdir delos-ps && cd delos-ps
+curl -fsSLO https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/compose.yaml
+echo "GAMES=/path/to/your/packages" > .env
+echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env
+docker compose up -d
+docker compose logs   # แสดงรหัสผ่านแอดมินครั้งเดียว
+```
+
+จากนั้นเปิด `http://<IP ของเครื่อง>:26490` ใช้ https ได้ที่พอร์ตเดียวกัน
+
+- ค่าอื่นที่ตั้งใน `.env` ได้ดูจาก `compose.yaml` เช่น `PORT`, `DATA`, `TZ`, Let's Encrypt และ rtorrent ที่มีอยู่แล้ว ผู้ใช้กับการตั้งค่าเก็บใน `./data`
+- ถ้ามีหลายโฟลเดอร์ ให้เพิ่มเป็น volume แล้วเพิ่มเป็นคลังใน **Admin**
+- อัปเดตด้วย `docker compose pull && docker compose up -d` ใน Docker ตัว server จะไม่อัปเดตตัวเอง
+- ไม่ใช้ compose: `docker run -d --name delos-ps -p 26490:26490 -e PUID=1000 -e PGID=1000 -v ./data:/data -v /path/to/your/packages:/games ghcr.io/un4ckn0wl3z/delos-ps`
+- build เอง: รัน `docker build -t ghcr.io/un4ckn0wl3z/delos-ps .` ใน repo นี้
 
 ### 2. Payload
 
@@ -207,6 +231,34 @@ PS5 จะแจ้งเตือนที่อยู่ของหน้า�
 - ส่งที่อยู่ของหน้าเว็บ ชื่อเบราว์เซอร์ และ cookie ของเว็บนั้นไปด้วย ไฟล์ที่ต้องล็อกอินจึงโหลดได้ cookie จะถูกลบเมื่อโหลดเสร็จ ถ้าที่อยู่ server เป็น `http://` จะไม่ส่ง cookie จนกว่าคุณจะอนุญาต เพราะคนอื่นระหว่างทางอ่านได้
 - ลิงก์ที่ผูกกับเบราว์เซอร์หรือ IP เดียว และไฟล์ที่หน้าเว็บสร้างขึ้นเอง ส่งต่อไม่ได้ ให้โหลดในเบราว์เซอร์แทน: Alt+คลิก หรือ **Let the browser do it**
 
+### ยังไม่มี rtorrent
+
+**Admin → rtorrent** บอกว่าเจอ rtorrent หรือไม่ และอยู่ที่ไหน ถ้าไม่มี กด **Set it up for me** แล้ว server จะโหลดตัวที่ build สำเร็จ ([jesec/rtorrent](https://github.com/jesec/rtorrent) 0.9.8) ตรวจไฟล์ และรันไว้ให้ ไม่ต้องใช้ root ใช้ใน Docker ได้ด้วยที่พอร์ต 49200 ก่อนกดควรถามผู้ให้บริการว่ารัน client เองได้ไหม หลายเจ้ามี rtorrent ให้เปิดในหน้าแผงควบคุมอยู่แล้ว ค่าที่อยากตั้งเองใส่ใน `rtorrent/own.rc` ในโฟลเดอร์ data
+
+## แอป Windows
+
+<img src="docs/images/app-library.png" alt="แอป Windows แสดงคลังเกม และเปิดดูไฟล์ของเกมหนึ่ง" width="100%">
+
+ทำงานเหมือนหน้าของ payload แต่อยู่บน PC และมีคิว ดึงไฟล์หลายเส้น โหลดต่อได้เมื่อหลุด แล้วส่งให้ PS5 ผ่านเน็ตในบ้าน
+
+| โหมด | ทำอะไร | เหมาะกับ |
+|---|---|---|
+| **Live** (ส่งผ่านสด) | PS5 เริ่มติดตั้งทันที และรับไฟล์ไปพร้อมกับที่ PC โหลด | อยากเล่นเร็ว |
+| **Download first** (โหลดก่อนแล้วลง) | โหลดลง PC ให้ครบ แล้วส่งให้ PS5 เร็วเท่าที่เน็ตในบ้านรับได้ | ตั้งคิวข้ามคืนโดยปิด PS5 ไว้, เน็ตช้าหรือหลุดบ่อย, อยากลงซ้ำทีหลัง |
+
+1. โหลด `delos-ps-app-windows-x64.exe` จาก [release ล่าสุด](https://github.com/un4ckn0wl3z/delos-ps/releases/latest) เปิดได้เลย ไม่ต้องติดตั้ง แอปไม่มีลายเซ็น Windows อาจเตือน ให้กด **More info → Run anyway**
+2. ใส่ที่อยู่ server แล้วพิมพ์รหัสที่ได้ในหน้า **Consoles** ของ server
+3. ถ้า Windows ถามเรื่อง firewall ให้อนุญาต **Private networks**
+4. เลือก PS5 ด้านบน แล้วกด **Install** ที่เกม
+
+- server และ payload ต้องเป็น 0.7 ขึ้นไป payload ต้องรันอยู่ตอนลง และเปิดรับคำสั่งไว้ที่ **Settings → More** ส่วน PC กับ PS5 ต้องอยู่ในเน็ตบ้านเดียวกัน
+- ลงเกมก่อน ตามด้วย update ล่าสุด แล้วจึง DLC โดยรอจนเครื่องมีเกมแล้วค่อยส่งตัวถัดไป
+- ไฟล์อยู่ใน `Downloads\Delos PS` จนกว่าคุณจะลบ ถ้ายังมีงานค้าง การปิดหน้าต่างจะแค่ซ่อนไว้ข้างนาฬิกา
+- แอปทำให้เน็ตเร็วขึ้นไม่ได้ ถ้า proxy ของ payload ใช้เน็ตเต็มเส้นอยู่แล้ว **Live** จะไม่เร็วกว่า
+- Windows 10 อาจต้องลง [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) ของ Microsoft ก่อน ส่วน Windows 11 มีมาให้แล้ว
+
+<img src="docs/images/app-queue.png" alt="คิวที่กำลังโหลดลง PC และส่งให้ PS5 พร้อมกัน" width="100%">
+
 ## สั่งลงจากหน้า server
 
 เปิดเกมใน **Library** แล้วกด **Install** PS5 ต้องเปิดอยู่และ payload ต้องรันอยู่ แต่คุณอยู่ที่ไหนก็ได้ เพราะ payload เป็นฝ่ายถามงานจาก server จึงไม่ต้องเปิดพอร์ตที่บ้าน ดูผลได้ที่ **Consoles**
@@ -247,6 +299,7 @@ PS5 จะแจ้งเตือนที่อยู่ของหน้า�
 
 ## ควรรู้
 
+- ลงเกมก่อน แล้วจึง update และ DLC ระบบวาง DLC ตาม ID ในไฟล์ จึงต้องมี title ID ตรงกับเกม DLC คนละโซนลงได้แต่เกมมองไม่เห็น
 - ถ้าติดตั้งเกมที่มีในเครื่องอยู่แล้ว ระบบจะลบตัวเดิมและอัปเดตของมันก่อน หน้าเว็บจะถามก่อนทุกครั้ง
 - หน้าเว็บของ payload ไม่มีรหัสผ่าน ใครอยู่ในเน็ตบ้านเดียวกันก็ใช้ได้
 - payload เปลี่ยนสิทธิ์เฉพาะ process ของตัวเอง (root และตัวตนของบริการติดตั้ง) ไม่ได้ patch kernel
@@ -263,17 +316,21 @@ PS5 จะแจ้งเตือนที่อยู่ของหน้า�
 cd server && go build
 cd payload && ./get-deps.sh && make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 python3 tests/e2e.py
+cd pc && cargo build --release   # แอป Windows
+python3 tests/pc.py pc/target/release/delos-ps-pc
 ```
 
 เฟิร์มแวร์ 14.42 ต้องใช้ SDK ที่ build จาก branch `main` ตั้งแต่ commit `dfcd88c` ขึ้นไป
 
 ## ออก release
 
-แก้เลขใน `VERSION` แล้ว push เข้า `main` เมื่อทดสอบผ่าน GitHub Actions จะออก release `v<VERSION>` ให้เอง มีไฟล์ server, payload และ `SHA256SUMS` ถ้าไม่ได้แก้ `VERSION` จะแค่ build และทดสอบ
+แก้เลขใน `VERSION` แล้ว push เข้า `main` เมื่อทดสอบผ่าน GitHub Actions จะออก release `v<VERSION>` ให้เอง มีไฟล์ server, payload, แอป Windows และ `SHA256SUMS` พร้อม push image ของ Docker ถ้าไม่ได้แก้ `VERSION` จะแค่ build และทดสอบ
 
 ## ขอบคุณ
 
 - [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk): SDK (GPL-3.0-or-later ถูกรวมอยู่ใน payload)
 - [etaHEN](https://github.com/etaHEN/etaHEN) โดย LightningMods: บทความเรื่องการติดตั้ง package
 - [ps5upload](https://github.com/phantomptr/ps5upload): ข้อมูลว่าตัวติดตั้งอ่านค่าอะไรเกินจากช่องที่รู้จัก และรูปแบบ package ของ PS5
+- [Dioxus](https://github.com/DioxusLabs/dioxus): หน้าต่างของแอป Windows
+- [jesec/rtorrent](https://github.com/jesec/rtorrent): rtorrent แบบ static
 - [mbedTLS](https://github.com/Mbed-TLS/mbedtls)

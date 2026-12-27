@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // TZ in the Docker image, which has nothing but this server
 )
 
 //go:embed web
@@ -63,6 +64,14 @@ func main() {
 		case "user":
 			runUserCLI(os.Args[2:])
 			return
+		case "health": // for Docker: is the server there?
+			c := &http.Client{Timeout: 5 * time.Second}
+			resp, err := c.Get("http://127.0.0.1" + portOf(envOr("DELOSPS_LISTEN", ":26490")) + "/")
+			if err != nil || resp.StatusCode != 200 {
+				fmt.Println("no answer", err)
+				os.Exit(1)
+			}
+			return
 		case "version", "-version", "--version":
 			fmt.Println("delos-ps", version)
 			return
@@ -79,6 +88,7 @@ func main() {
 	flag.StringVar(&cfg.TLS, "tls", envOr("DELOSPS_TLS", ""), "off = no https")
 	flag.Parse()
 
+	dropRoot(cfg.DataDir)
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		log.Fatal(err)
 	}
@@ -101,6 +111,10 @@ func main() {
 		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 		log.Printf("%v: saving and stopping", <-ch)
 		s.flushAll()
+		if os.Getenv("DELOSPS_DOCKER") != "" { // it would be killed with the container
+			s.ownRT.mu.Lock()
+			_ = s.ownRT.stop()
+		}
 		os.Exit(0)
 	}()
 

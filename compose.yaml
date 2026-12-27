@@ -1,0 +1,33 @@
+# Delos PS in Docker. Put a file named .env beside this one, with at least
+#   GAMES=/path/to/your/packages
+# then: docker compose up -d && docker compose logs
+# The log shows the first admin's password once. Then open http://<this machine>:26490
+services:
+  delos-ps:
+    image: ghcr.io/un4ckn0wl3z/delos-ps:latest
+    container_name: delos-ps
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      # Whose files these are: `id -u` and `id -g`. Writing is needed for downloads, unpacking and the bin.
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+      # Names for the server's own certificate, or your domain with Let's Encrypt (Cloudflare): see the README.
+      DELOSPS_TLS_HOSTS: ${DELOSPS_TLS_HOSTS:-}
+      DELOSPS_ACME_DOMAINS: ${DELOSPS_ACME_DOMAINS:-}
+      DELOSPS_ACME_EMAIL: ${DELOSPS_ACME_EMAIL:-}
+      DELOSPS_CF_TOKEN: ${DELOSPS_CF_TOKEN:-}
+      # An rtorrent you run already, such as scgi://rtorrent:5000. It has to see the packages under
+      # the same path as this container. Leave it empty and press "Set it up for me" under Admin
+      # to have one inside this container instead.
+      DELOSPS_RTORRENT: ${DELOSPS_RTORRENT:-}
+      DELOSPS_TORRENT_PORT: ${TORRENT_PORT:-49200}
+    ports:
+      - "${PORT:-26490}:26490" # http and https on the same port
+      - "${TORRENT_PORT:-49200}:${TORRENT_PORT:-49200}" # torrents, only for the rtorrent in here
+    volumes:
+      - ${DATA:-./data}:/data
+      - ${GAMES:?put GAMES=/path/to/your/packages into .env}:/games
+      # More folders, each a library to add under Admin:
+      # - /path/to/roms:/roms

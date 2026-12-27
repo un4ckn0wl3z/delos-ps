@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +47,6 @@ func (o *OwnRT) canSetUp() string { // "" = yes
 	switch {
 	case runtime.GOOS != "linux" || ownRTSums[runtime.GOARCH] == "":
 		return "there is only a build for Linux on x86-64 and ARM64"
-	case os.Getenv("DELOSPS_DOCKER") != "":
-		return "run rtorrent in a container of its own instead"
 	case len(o.sock()) > 100:
 		return "the data folder's path is too long for a socket"
 	}
@@ -115,6 +114,10 @@ func (o *OwnRT) config() error {
 	if err := os.MkdirAll(into, 0o755); err != nil {
 		return err
 	}
+	ports := "49200-49999"
+	if p, err := strconv.ParseUint(os.Getenv("DELOSPS_TORRENT_PORT"), 10, 16); err == nil && p > 0 {
+		ports = fmt.Sprintf("%d-%d", p, p) // the one that Docker lets in
+	}
 	lines := []string{
 		"# Written by Delos PS at every start. Your own lines go into own.rc beside this file.",
 		"directory.default.set = " + rcQuote(into),
@@ -122,7 +125,7 @@ func (o *OwnRT) config() error {
 		"network.scgi.open_local = " + rcQuote(o.sock()),
 		"system.daemon.set = true",
 		"system.umask.set = 0022",
-		"network.port_range.set = 49200-49999",
+		"network.port_range.set = " + ports,
 		"network.port_random.set = yes",
 		"dht.mode.set = auto", // never for private torrents
 		"protocol.pex.set = yes",

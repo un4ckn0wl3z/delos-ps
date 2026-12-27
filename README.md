@@ -10,13 +10,14 @@
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
 > [!NOTE]
-> **Early days (0.6).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
+> **Early days (0.7).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
 >
 > | On a PS5 with 14.42 | |
 > |---|---|
 > | Payload, pairing, library | works |
 > | Installing a PS5 package over http | works |
 > | Proxy | works; 12 to 17 MB/s from a distant seedbox with several connections (0.5 or later), about 1 MB/s before that |
+> | The Windows app, both ways | tested against the payload's Linux build, not on a PS5 yet |
 > | ROMs, https, **Run** and **Copy** for homebrew, PS4 packages, updates and add-ons | tested on Linux only |
 
 It is meant for packages you made from games you own, and for homebrew: packages, payloads and app folders. The console must already be able to run them (jailbreak and kstuff). This project does neither.
@@ -27,6 +28,7 @@ It is meant for packages you made from games you own, and for homebrew: packages
 
 - **Server** (`server/`, Go, a single file) runs on the seedbox.
 - **Payload** (`payload/`, C, `delos-ps.elf`) runs on the PS5. It shows a page on port 9777 and hands the package to the system's own installer, so no copy is stored first.
+- **Windows app** (`pc/`, Rust with Dioxus), if you like: downloads to your PC and hands the files to the PS5 over your home network.
 
 ## Screenshots
 
@@ -74,6 +76,7 @@ The games shown are made up.
 | Game information | story, year, genres, score and pictures from IGDB; box art for ROMs without a key |
 | Consoles | paired with a six-digit code; each has its own key that you can remove; shows what is installed, its version and the free space |
 | Install from anywhere | send a package to a console from the server's page |
+| Windows app | a queue on your PC that installs on the PS5, live or after downloading |
 | Archives | `.zip`, `.rar` and `.7z`, in parts too, are unpacked after downloading |
 | Checks | packages and archives are checked for damage |
 | Notifications | Discord and Telegram |
@@ -82,7 +85,7 @@ The games shown are made up.
 | Your browser | an extension and a userscript that send downloads to the server |
 | Files | admins move, rename and delete what is in the libraries, with a bin |
 | HTTPS | on the same port as http; Let's Encrypt through Cloudflare DNS |
-| Upkeep | logs you can search, download and clear, restart from the web page, self-update from GitHub releases |
+| Upkeep | logs you can search, download and clear, restart from the web page, self-update from GitHub releases; an image for Docker |
 
 ## Install
 
@@ -102,6 +105,27 @@ BINARY=./delos-ps-server-linux-amd64 PKG_ROOT=~/torrents/rtorrent bash install.s
 ```
 
 It prints the address and the admin's password. No root is needed.
+
+### Server in Docker
+
+For your own machine or a VPS, on x86-64 or ARM64. Most shared seedboxes have no Docker; use the line above there.
+
+```bash
+mkdir delos-ps && cd delos-ps
+curl -fsSLO https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/compose.yaml
+echo "GAMES=/path/to/your/packages" > .env
+echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env
+docker compose up -d
+docker compose logs   # shows the admin's password once
+```
+
+Then open `http://<the machine>:26490`; https is on the same port.
+
+- `compose.yaml` lists what else can be set in `.env`: `PORT`, `DATA`, `TZ`, Let's Encrypt, an rtorrent you have. Users and settings are kept in `./data`.
+- Add more folders as volumes, then as libraries under **Admin**.
+- Update with `docker compose pull && docker compose up -d`. The server doesn't update itself in Docker.
+- Without compose: `docker run -d --name delos-ps -p 26490:26490 -e PUID=1000 -e PGID=1000 -v ./data:/data -v /path/to/your/packages:/games ghcr.io/un4ckn0wl3z/delos-ps`
+- To build it yourself, run `docker build -t ghcr.io/un4ckn0wl3z/delos-ps .` in this repository.
 
 ### 2. Payload
 
@@ -207,6 +231,34 @@ Everything found is kept on your server. When the name isn't close enough nothin
 - The page's address, the browser's name and the site's cookies go along, so files behind a sign-in work. Cookies are forgotten when the download is done. If your server's address is `http://`, cookies are not sent unless you allow it, because others on the way could read them.
 - Links made for one browser or one address, and downloads a page builds by itself, can't be handed over. Keep those in the browser: Alt+click, or **Let the browser do it**.
 
+### No rtorrent?
+
+**Admin → rtorrent** says whether one was found, and where. If there is none, **Set it up for me** downloads a static build ([jesec/rtorrent](https://github.com/jesec/rtorrent) 0.9.8), checks it and keeps it running, without root. It works in Docker too, on port 49200. Ask first whether your provider allows a client of your own; many have rtorrent in their panel. Your own settings go into `rtorrent/own.rc` in the data folder.
+
+## The Windows app
+
+<img src="docs/images/app-library.png" alt="The Windows app with the library, one title opened" width="100%">
+
+It works like the payload's page, but on your PC and with a queue. It downloads with several connections, goes on after a break, and gives the file to the PS5 over your home network.
+
+| Way | What happens | Good for |
+|---|---|---|
+| **Live** | the PS5 starts at once and gets the file while it comes in | playing soon |
+| **Download first** | everything to the PC, then to the PS5 at the speed of your network | a queue over night with the PS5 off, a slow or shaky line, installing again later |
+
+1. Get `delos-ps-app-windows-x64.exe` from the [latest release](https://github.com/un4ckn0wl3z/delos-ps/releases/latest). There is nothing to install. It isn't signed, so Windows may warn: **More info → Run anyway**.
+2. Enter your server's address and type the code on the server's **Consoles** page.
+3. If Windows asks about the firewall, allow **private networks**.
+4. Pick the PS5 at the top, then press **Install** on a title.
+
+- The server and the payload have to be 0.7 or later. The payload has to run while the PS5 installs, with orders allowed under **Settings → More**. PC and PS5 have to be on the same home network.
+- A game goes first, then its newest update, then its add-ons. These wait until the console has the game.
+- Files stay in `Downloads\Delos PS` until you remove them. With work left, closing the window only hides it beside the clock.
+- It can't make your line faster. When the payload's proxy fills the line already, **Live** is no quicker.
+- Windows 10 may need Microsoft's [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). Windows 11 has it.
+
+<img src="docs/images/app-queue.png" alt="The queue: a file on its way to the PC and to the PS5 at once" width="100%">
+
 ## Install from the server's page
 
 Open a game in the **Library** and press **Install**. The console has to be on with the payload running, but you can be anywhere: the payload asks the server for orders, so no port has to be opened at home. How it went is under **Consoles**.
@@ -247,6 +299,7 @@ Under **Admin → Notifications**, a Discord webhook or a Telegram bot tells you
 
 ## Good to know
 
+- Install the game first, then its update, then its add-ons. The system files an add-on by the ID inside it, so its title ID must be the game's: an add-on from another region installs but the game doesn't see it.
 - Installing a game that is already there removes the installed copy and its updates first. The page asks before it does.
 - The payload's page has no password: anyone on your home network can use it.
 - The payload changes only its own process's rights (root, the install service's identity). It does not patch the kernel.
@@ -263,17 +316,21 @@ Under **Admin → Notifications**, a Discord webhook or a Telegram bot tells you
 cd server && go build
 cd payload && ./get-deps.sh && make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 python3 tests/e2e.py
+cd pc && cargo build --release   # the Windows app
+python3 tests/pc.py pc/target/release/delos-ps-pc
 ```
 
 Firmware 14.42 needs an SDK built from its `main` branch, at commit `dfcd88c` or later.
 
 ## Releases
 
-Raise the number in `VERSION` and push to `main`. When the tests pass, GitHub Actions makes the release `v<VERSION>` with the servers, the payload and `SHA256SUMS`. A push that leaves `VERSION` alone is only built and tested.
+Raise the number in `VERSION` and push to `main`. When the tests pass, GitHub Actions makes the release `v<VERSION>` with the servers, the payload, the Windows app and `SHA256SUMS`, and pushes the Docker image. A push that leaves `VERSION` alone is only built and tested.
 
 ## Thanks
 
 - [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk): the SDK (GPL-3.0-or-later, linked into the payload)
 - [etaHEN](https://github.com/etaHEN/etaHEN), LightningMods: the write-up on installing packages
 - [ps5upload](https://github.com/phantomptr/ps5upload): what the installer reads past its known fields, and notes on PS5 packages
+- [Dioxus](https://github.com/DioxusLabs/dioxus): the Windows app's window
+- [jesec/rtorrent](https://github.com/jesec/rtorrent): the static rtorrent
 - [mbedTLS](https://github.com/Mbed-TLS/mbedtls)

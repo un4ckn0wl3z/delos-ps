@@ -38,6 +38,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 llvm-18 unzip
       - run: cd server && go vet ./... && go test ./...
       - run: payload/get-deps.sh && python3 tests/e2e.py
+      - name: The Windows app's insides, against the real server and payload
+        run: |
+          cd pc && cargo test --locked --no-default-features && cargo build --locked --no-default-features
+          cd .. && python3 tests/pc.py pc/target/debug/delos-ps-pc
       - name: PS5 payload
         run: |
           git clone -q https://github.com/ps5-payload-dev/sdk /tmp/sdk && git -C /tmp/sdk checkout -q "$SDK_COMMIT"
@@ -56,21 +60,65 @@ jobs:
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v5
         with: { name: delos-ps, path: dist }
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            pc/target
+          key: pc-${{ hashFiles('pc/Cargo.lock') }}
+      - name: Build
+        shell: bash
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" } # no Visual C++ package to install
+        run: |
+          export DELOSPS_VERSION=$(cat VERSION); mkdir app
+          (cd pc && cargo build --release --locked && python licenses.py > ../app/THIRD_PARTY-windows-app.txt)
+          cp pc/target/release/delos-ps-pc.exe app/delos-ps-app-windows-x64.exe
+      - name: Does it start?
+        shell: pwsh
+        run: |
+          $env:DELOSPS_PC_DATA = "$env:RUNNER_TEMP\data"
+          $p = Start-Process app\delos-ps-app-windows-x64.exe -PassThru
+          Start-Sleep 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $i.Save("$pwd\window.png")
+          $p.Refresh()
+          if ($p.HasExited) { throw "it stopped: $($p.ExitCode)" }
+          if ($p.MainWindowTitle -ne "Delos PS") { throw "no window: '$($p.MainWindowTitle)'" }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v5
+        with: { name: app, path: app }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: window, path: window.png }
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t delos-ps:test --build-arg VERSION=$(cat VERSION) . && python3 tests/docker.py delos-ps:test
   release:
-    needs: build
+    needs: [build, windows, image]
     if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v6
         with: { name: delos-ps, path: dist }
+      - uses: actions/download-artifact@v6
+        with: { name: app, path: app }
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           V: v${{ needs.build.outputs.version }}
         run: |
-          (cd dist && sha256sum -c SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS && mv ../app/* . && rm SHA256SUMS && sha256sum * > SHA256SUMS)
           cat > notes.md <<NOTES
           **Server** (seedbox), new or update:
           \`\`\`bash
@@ -78,8 +126,26 @@ jobs:
           \`\`\`
           Servers with auto-update on take this version by themselves.
 
+          In Docker: \`docker compose pull && docker compose up -d\`
+
+          **Windows**: \`delos-ps-app-windows-x64.exe\` downloads to your PC and installs on the PS5 over your network. It needs this version of the server and of the payload.
+
           **PS5**: send \`delos-ps.elf\` to the ELF loader (port 9021) after the jailbreak and kstuff.
 
           **Browser**: unpack \`delos-ps-extension.zip\`, then load it under \`chrome://extensions\` (Developer mode, Load unpacked). The userscript comes from your own server, on its Downloads page.
           NOTES
           gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --notes-file notes.md --generate-notes
+  push-image:
+    needs: [build, release]
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    env: { IMAGE: "ghcr.io/${{ github.repository }}", V: "${{ needs.build.outputs.version }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=$V -t $IMAGE:$V -t $IMAGE:latest --push .
+      - name: Can anyone pull it?
+        run: |
+          docker logout ghcr.io
+          docker pull -q $IMAGE:$V || { echo "::error::The image is private: open the package's settings on GitHub and make it public"; exit 1; }

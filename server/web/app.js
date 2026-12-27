@@ -353,7 +353,7 @@ async function adminPage(box) {
 
   const up = o.update;
   box.append(el('section', {}, el('h2', {}, 'Updates'), el('div', { class: 'row' }, el('div', { class: 'grow' }, up.available ? 'Version ' + up.latest.version + ' is out.' : up.error ? 'Last check failed: ' + up.error : up.lastCheck ? 'Up to date, checked ' + when(up.lastCheck) + '.' : 'Not checked yet.'),
-    el('button', { onclick: act(async () => { await api('api/admin/update/check', {}); again(); }) }, 'Check now'), up.available && el('button', { class: 'primary', onclick: act(async () => { await api('api/admin/update/install', {}); }, 'Installing. The server restarts by itself.') }, 'Install'),
+    el('button', { onclick: act(async () => { await api('api/admin/update/check', {}); again(); }) }, 'Check now'), up.available && up.docker && el('span', { class: 'dim' }, 'Runs in Docker: docker compose pull && docker compose up -d'), up.available && !up.docker && el('button', { class: 'primary', onclick: act(async () => { await api('api/admin/update/install', {}); }, 'Installing. The server restarts by itself.') }, 'Install'),
     el('button', { onclick: act(async () => { if (confirm('Restart the server? Installs running now resume by themselves only on the proxy route.')) await api('api/admin/restart', {}); }) }, 'Restart'))));
 
   const lh = el('select', {}, el('option', { value: '' }, 'Games'), el('option', { value: 'homebrew' }, 'Homebrew'), el('option', { value: 'roms' }, 'ROMs'));

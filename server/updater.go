@@ -161,6 +161,9 @@ func (u *Updater) download(url string, w io.Writer) error {
 // Install downloads, verifies and swaps the binary, then restarts. It only returns on error.
 func (u *Updater) Install() error {
 	if !selfUpdateSupported() {
+		if os.Getenv("DELOSPS_DOCKER") != "" {
+			return errors.New("this server runs in Docker; update it there: docker compose pull && docker compose up -d")
+		}
 		return errors.New("self-update is not supported on " + runtime.GOOS)
 	}
 	u.mu.Lock()
