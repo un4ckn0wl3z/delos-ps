@@ -61,3 +61,4 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;background:#0b0
 button.link{background:none;border:0;padding:0;color:var(--accent);white-space:normal;text-align:left;overflow-wrap:anywhere}button.link:hover{text-decoration:underline}
 .crumbs{overflow-wrap:anywhere}.crumbs b{color:#fff;font-weight:600}
 dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(560px,calc(100vw - 24px))}dialog::backdrop{background:#000a}
+#who{display:flex;gap:10px;align-items:center}

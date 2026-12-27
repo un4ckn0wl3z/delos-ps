@@ -53,7 +53,7 @@ function login() {
 
 async function start() {
   try { me = await api('api/me'); } catch (e) { if (me !== null) toast(e.message); return; }
-  $('#who').replaceChildren(el('button', { onclick: () => go('account') }, me.user));
+  $('#who').replaceChildren(el('span', { class: 'dim small ver', title: 'Server version' }, 'v' + me.version.replace(/^v/, '')), el('button', { onclick: () => go('account') }, me.user));
   go(location.hash.slice(1) || 'library');
 }
 async function go(p) {
