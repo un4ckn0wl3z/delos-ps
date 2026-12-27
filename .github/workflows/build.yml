@@ -23,8 +23,8 @@ jobs:
       - name: PS5 payload
         run: |
           git clone -q https://github.com/ps5-payload-dev/sdk /tmp/sdk && git -C /tmp/sdk checkout -q "$SDK_COMMIT"
-          make -s -C /tmp/sdk DESTDIR=/tmp/ps5 LLVM_CONFIG=llvm-config-18 install
-          make -s -C payload PS5_PAYLOAD_SDK=/tmp/ps5 LLVM_CONFIG=llvm-config-18
+          make -s -C /tmp/sdk DESTDIR=/tmp/ps5 LLVM_CONFIG=/usr/bin/llvm-config-18 install
+          make -s -C payload PS5_PAYLOAD_SDK=/tmp/ps5 LLVM_CONFIG=/usr/bin/llvm-config-18
       - name: Servers
         run: |
           V=$(cat VERSION); mkdir dist
