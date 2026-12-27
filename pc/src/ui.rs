@@ -137,6 +137,16 @@ fn App() -> Element {
             }
         }
     });
+    // tests/window.py: clicks through the page and writes down what it says.
+    use_future(|| async {
+        let Some(to) = std::env::var_os("DELOSPS_PC_PROBE") else { return };
+        let js = r#"const nap = () => new Promise(r => setTimeout(r, 1500)), out = [getComputedStyle(document.body).backgroundColor];
+            await nap(); out.push(document.body.innerText);
+            for (const n of ["Queue", "Library"]) { [...document.querySelectorAll("nav button")].find(b => b.textContent.startsWith(n)).click(); await nap(); out.push(document.body.innerText); }
+            return out.join("\n----\n");"#;
+        let r = document::eval(js).await.map(|v| v.as_str().unwrap_or_default().to_string()).unwrap_or_else(|e| format!("eval: {e:?}"));
+        let _ = std::fs::write(to, r);
+    });
     let v = c.view.read();
     let left = v.jobs.iter().filter(|j| busy(j) || j.state == State::Failed).count();
     let page = *c.page.read();

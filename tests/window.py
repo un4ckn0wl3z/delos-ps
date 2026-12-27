@@ -1,35 +1,22 @@
 #!/usr/bin/env python3
-"""On Windows: starts the app, reads its page through WebView2's debugging port, clicks through it."""
-import json, os, subprocess, sys, tempfile, time, urllib.request
-import websocket  # pip install websocket-client
-d = tempfile.mkdtemp()
-env = dict(os.environ, DELOSPS_PC_DATA=d, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333 --remote-allow-origins=*")
-p = subprocess.Popen([sys.argv[1]], env=env)
+"""Starts the app with its window (made for CI on Windows) and has it click through itself:
+is everything drawn, does a click arrive, and does a second start stay away?"""
+import os, subprocess, sys, tempfile, time
+d = tempfile.mkdtemp(); probe = os.path.join(d, "probe.txt"); app = os.path.abspath(sys.argv[1]); env = dict(os.environ, DELOSPS_PC_DATA=os.path.join(d, "data"), DELOSPS_PC_PROBE=probe)
+p = subprocess.Popen([app], env=env)
 try:
-    page = None
-    for _ in range(60):
+    for _ in range(90):
         time.sleep(1)
         assert p.poll() is None, f"it stopped: {p.returncode}"
-        try: page = next(x for x in json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=3)) if x["type"] == "page"); break
-        except Exception: pass
-    assert page, "no page"
-    ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=20); n = 0
-    def js(code):
-        global n
-        n += 1; ws.send(json.dumps({"id": n, "method": "Runtime.evaluate", "params": {"expression": code, "returnByValue": True}}))
-        while (r := json.loads(ws.recv())).get("id") != n: pass
-        return r["result"]["result"].get("value")
-    def wait(code):
-        for _ in range(40):
-            if js(code): return True
-            time.sleep(.5)
-        print(js("document.body.innerText")); return False
-    assert wait("document.body.innerText.includes('Your server') && document.body.innerText.includes('Home network')"), "the first page isn't there"
-    print(js("document.body.innerText"))
-    assert "rgb(13, 15, 19)" == js("getComputedStyle(document.body).backgroundColor"), "no style"
-    js("[...document.querySelectorAll('nav button')].find(b => b.textContent.startsWith('Queue')).click()")
-    assert wait("document.body.innerText.includes('The queue is empty')"), "clicking does nothing"
-    second = subprocess.run([sys.executable, "-c", f"import subprocess,sys\ntry: subprocess.run([{sys.argv[1]!r}], timeout=6)\nexcept subprocess.TimeoutExpired: sys.exit(5)"], env=env).returncode
-    assert second == 5 and p.poll() is None, "a second one should only say that the first is running"
-    print("ok")
+        if os.path.exists(probe) and os.path.getsize(probe): break
+    else:
+        if os.name == "nt": print(subprocess.run(["tasklist"], capture_output=True, text=True).stdout)
+        sys.exit("the page never answered")
+    time.sleep(.5); t = open(probe, encoding="utf-8").read(); print(t); t = t.split("\n----\n")
+    assert t[0] == "rgb(13, 15, 19)", "no style"
+    assert "Your server" in t[1] and "Home network" in t[1] and "26480" in t[1], "first page"
+    assert "The queue is empty" in t[2] and "Not connected yet" in t[3], "clicks"
+    q = subprocess.Popen([app], env=env); time.sleep(6)
+    assert (q.poll() is None or os.name != "nt") and p.poll() is None, "a second one should only say that the first is running"
+    q.kill(); print("ok")
 finally: p.kill()

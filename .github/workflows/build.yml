@@ -79,7 +79,7 @@ jobs:
           cp pc/target/release/delos-ps-pc.exe app/delos-ps-app-windows-x64.exe
       - name: Does it start and answer?
         shell: bash
-        run: pip install -q websocket-client && python tests/window.py app/delos-ps-app-windows-x64.exe
+        run: python tests/window.py app/delos-ps-app-windows-x64.exe
       - uses: actions/upload-artifact@v5
         with: { name: app, path: app }
   image:
