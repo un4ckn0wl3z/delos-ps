@@ -19,8 +19,9 @@ type Library struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"path"`
-	// Homebrew: also look for payloads and app folders, and show it all as homebrew.
-	Homebrew bool `json:"homebrew,omitempty"`
+	// Type: "" games; "homebrew" also payloads and app folders; "roms" games for emulators.
+	Type     string `json:"type"`
+	Homebrew bool   `json:"homebrew,omitempty"` // 0.2's way of saying "homebrew"
 }
 
 // Item is one .pkg on disk.
@@ -31,6 +32,7 @@ type Item struct {
 	Size     int64  `json:"size"`
 	Modified int64  `json:"modified"`
 	HasIcon  bool   `json:"has_icon"`
+	Year     int    `json:"year,omitempty"`
 	HasPic   bool   `json:"has_pic"`            // a large background picture
 	Warning  string `json:"warning,omitempty"`  // "incomplete" | "sparse" | "downloading"
 	Homebrew bool   `json:"homebrew,omitempty"` // filled in when listing
@@ -38,6 +40,7 @@ type Item struct {
 
 	path     string
 	files    []appFile // an app folder's
+	system   *System   // a ROM's
 	iconFile string    // where the icon is when it's not in path
 }
 
@@ -63,8 +66,13 @@ type Libraries struct {
 func NewLibraries(dir, root string) *Libraries {
 	l := &Libraries{file: filepath.Join(dir, "libraries.json"), byID: map[string]*Item{}}
 	readJSONFile(l.file, &l.libs)
+	for i := range l.libs {
+		if l.libs[i].Homebrew {
+			l.libs[i].Type, l.libs[i].Homebrew = "homebrew", false
+		}
+	}
 	if len(l.libs) == 0 && root != "" {
-		if _, err := l.Add("Games", root, false); err != nil {
+		if _, err := l.Add("Games", root, ""); err != nil {
 			log.Printf("library %s: %v", root, err)
 		}
 	}
@@ -86,7 +94,12 @@ func (l *Libraries) Lib(id string) (Library, bool) {
 	return Library{}, false
 }
 
-func (l *Libraries) Add(name, path string, homebrew bool) (Library, error) {
+func validType(t string) bool { return t == "" || t == "homebrew" || t == "roms" }
+
+func (l *Libraries) Add(name, path, typ string) (Library, error) {
+	if !validType(typ) {
+		return Library{}, errors.New("unknown kind of library")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 64 {
 		return Library{}, errors.New("give the library a name (up to 64 characters)")
@@ -105,17 +118,20 @@ func (l *Libraries) Add(name, path string, homebrew bool) (Library, error) {
 			return Library{}, errors.New("that folder is already the library " + x.Name)
 		}
 	}
-	x := Library{ID: randHex(4), Name: name, Path: abs, Homebrew: homebrew}
+	x := Library{ID: randHex(4), Name: name, Path: abs, Type: typ}
 	l.libs = append(l.libs, x)
 	return x, writeJSONFile(l.file, l.libs)
 }
 
-func (l *Libraries) SetHomebrew(id string, on bool) error {
+func (l *Libraries) SetType(id, typ string) error {
+	if !validType(typ) {
+		return errors.New("unknown kind of library")
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for i := range l.libs {
 		if l.libs[i].ID == id {
-			l.libs[i].Homebrew = on
+			l.libs[i].Type = typ
 			return writeJSONFile(l.file, l.libs)
 		}
 	}
@@ -147,6 +163,11 @@ func (l *Libraries) Snapshot() ([]*Item, []Skipped, time.Time) {
 	return l.items, l.skipped, l.scanned
 }
 
+func itemID(lib, path string) string {
+	sum := sha256.Sum256([]byte(lib + "\x00" + path))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (l *Libraries) Scan() {
 	l.scanMu.Lock()
 	defer l.scanMu.Unlock()
@@ -158,14 +179,20 @@ func (l *Libraries) Scan() {
 
 	items, skipped, byID := []*Item{}, []Skipped{}, map[string]*Item{}
 	for _, lib := range l.List() {
+		if lib.Type == "roms" {
+			for _, it := range scanROMs(lib, func(rel string, err error) { skipped = append(skipped, Skipped{lib.ID, rel, err.Error()}) }) {
+				items, byID[it.ID] = append(items, it), it
+			}
+			continue
+		}
 		_ = filepath.WalkDir(lib.Path, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				log.Printf("scan: %v", err)
 				return nil // keep going with the rest
 			}
 			ext := strings.ToLower(filepath.Ext(p))
-			app := lib.Homebrew && d.IsDir() && p != lib.Path && isAppFolder(p)
-			payload := lib.Homebrew && !d.IsDir() && (ext == ".elf" || ext == ".bin")
+			app := lib.Type == "homebrew" && d.IsDir() && p != lib.Path && isAppFolder(p)
+			payload := lib.Type == "homebrew" && !d.IsDir() && (ext == ".elf" || ext == ".bin")
 			if !app && !payload && (d.IsDir() || ext != ".pkg") {
 				return nil
 			}
@@ -173,8 +200,7 @@ func (l *Libraries) Scan() {
 			if err != nil || !app && !st.Mode().IsRegular() {
 				return nil
 			}
-			sum := sha256.Sum256([]byte(lib.ID + "\x00" + p))
-			id := hex.EncodeToString(sum[:8])
+			id := itemID(lib.ID, p)
 			rel, _ := filepath.Rel(lib.Path, p)
 			skip := func(err error) error {
 				skipped = append(skipped, Skipped{lib.ID, rel, err.Error()})
@@ -229,7 +255,7 @@ func (l *Libraries) Scan() {
 	order := map[string]int{"game": 0, "patch": 1, "dlc": 2, "other": 3, "app": 4, "payload": 5}
 	// Games by name; a game's updates and add-ons follow it, whatever they call themselves.
 	key := func(it *Item) string {
-		if it.TitleID == "" {
+		if it.TitleID == "" || it.Kind == "rom" {
 			return it.ID
 		}
 		return it.TitleID

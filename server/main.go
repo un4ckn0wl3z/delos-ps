@@ -44,6 +44,7 @@ type Server struct {
 	tls      *TLSManager
 	updater  *Updater
 	logs     *LogBook
+	meta     *MetaStore
 	guess    Guess
 }
 
@@ -78,6 +79,7 @@ func main() {
 	}
 	go s.users.Watch()
 	go s.updater.Loop()
+	go s.meta.Loop()
 	go s.rescanLoop()
 	go func() {
 		ch := make(chan os.Signal, 1)
@@ -138,6 +140,7 @@ func newServer(cfg Config) (*Server, error) {
 		xfers: Transfers{m: map[string]*Transfer{}}, history: NewHistory(cfg.DataDir), logs: logs}
 	logs.SetKeep(s.logKeepDays)
 	s.torrents = &Torrents{s: s}
+	s.meta = NewMetaStore(s, cfg.DataDir)
 	s.updater = NewUpdater(s, s.settings)
 	if s.tls, err = NewTLSManager(cfg, cfg.TLS); err != nil {
 		if cfg.TLSCert != "" {
@@ -149,14 +152,23 @@ func newServer(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) flushAll() { s.devices.flush() }
+func (s *Server) flushAll() {
+	s.devices.flush()
+	s.meta.flush()
+}
+
+// scan reads the libraries again and has the metadata of what is new looked up.
+func (s *Server) scan() {
+	s.libs.Scan()
+	s.meta.Wake()
+}
 
 func (s *Server) rescanLoop() {
-	s.libs.Scan()
+	s.scan()
 	last := time.Now()
 	for range time.Tick(30 * time.Second) {
 		if m := s.settings.Get().RescanMins; m > 0 && time.Since(last) >= time.Duration(m)*time.Minute {
-			s.libs.Scan()
+			s.scan()
 			last = time.Now()
 		}
 	}
@@ -193,10 +205,10 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/library", s.auth(s.handleLibrary))
 	mux.HandleFunc("GET /api/icon/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		s.picture(w, r, func(it *Item) (int64, int64) { return it.iconOff, it.iconSize })
+		s.picture(w, r, func(it *Item) (int64, int64) { return it.iconOff, it.iconSize }, func(m Meta) string { return m.Cover })
 	}))
 	mux.HandleFunc("GET /api/pic/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		s.picture(w, r, func(it *Item) (int64, int64) { return it.picOff, it.picSize })
+		s.picture(w, r, func(it *Item) (int64, int64) { return it.picOff, it.picSize }, func(m Meta) string { return m.Art })
 	}))
 	// Admins in a browser see everyone's; consoles and users their own.
 	whose := func(r *http.Request) string {
@@ -224,6 +236,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/link", s.auth(s.handleLink))
 	mux.HandleFunc("GET /dl/{tok}/{name}", s.handleDownload) // GET covers HEAD
 
+	s.metaRoutes(mux)
 	s.deviceRoutes(mux)
 	s.torrentRoutes(mux)
 	s.adminRoutes(mux)
@@ -252,8 +265,19 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	coming := s.torrents.incomplete()
 	pics := s.settings.Get().Backgrounds
 	brew := map[string]bool{}
+	incoming := func(c *Item, p string) bool {
+		if under(p, c.path) || c.Kind == "app" && under(c.path, p) {
+			return true
+		}
+		for _, f := range c.files {
+			if c.Kind == "rom" && filepath.Join(c.path, f.path) == p {
+				return true
+			}
+		}
+		return false
+	}
 	for _, l := range s.libs.List() {
-		brew[l.ID] = l.Homebrew
+		brew[l.ID] = l.Type == "homebrew"
 	}
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
@@ -261,10 +285,13 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		c := *it
+		if m, ok := s.meta.Get(metaKey(it, brew[c.Library])); ok {
+			c.HasIcon, c.HasPic, c.Year = c.HasIcon || m.Cover != "", c.HasPic || m.Art != "", m.Year
+		}
 		c.HasPic = c.HasPic && pics
 		c.Homebrew = brew[c.Library]
 		for _, p := range coming {
-			if under(p, c.path) || c.Kind == "app" && under(c.path, p) {
+			if incoming(&c, p) {
 				c.Warning = "downloading"
 			}
 		}
@@ -280,7 +307,7 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // picture sends one straight out of the package: nothing is unpacked, resized or stored.
-func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Item) (off, size int64)) {
+func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Item) (off, size int64), found func(Meta) string) {
 	it := s.item(userOf(r), r.PathValue("id"))
 	if it == nil {
 		http.NotFound(w, r)
@@ -292,7 +319,8 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Ite
 		file = it.iconFile
 	}
 	if size == 0 {
-		http.NotFound(w, r)
+		_, m := s.metaOf(it)
+		s.meta.serve(w, r, found(m))
 		return
 	}
 	f, err := os.Open(file)
@@ -332,7 +360,7 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 	switch it.Kind {
 	case "payload":
 		name = "payload.elf"
-	case "app":
+	case "app", "rom":
 		name = "files"
 	}
 	until := time.Now().Add(time.Duration(s.settings.Get().LinkHours) * time.Hour)
@@ -345,7 +373,11 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		Version: it.Version, Route: route, Size: it.Size, Tok: linkKey(tok)})
 	log.Printf("install: %s asked for %s (%s) by %s", user, it.File, it.TitleID, route)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprintf(w, "/dl/%s/%s\n%s\n%s\n", tok, name, it.TitleID, strings.Join(strings.Fields(it.Title), " "))
+	what := it.TitleID
+	if it.Kind == "rom" {
+		what = "rom:" + it.TitleID // the console asks where it should go
+	}
+	fmt.Fprintf(w, "/dl/%s/%s\n%s\n%s\n", tok, name, what, strings.Join(strings.Fields(it.Title), " "))
 }
 
 // counted reports what http.ServeContent reads, which is what goes out.
@@ -389,7 +421,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if it.Kind == "app" {
+	if it.Kind == "app" || it.Kind == "rom" {
 		s.serveApp(w, r, tok, l, it)
 		return
 	}

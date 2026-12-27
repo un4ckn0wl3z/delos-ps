@@ -16,6 +16,16 @@
 
 const char *const SYS_DATA_DIR = "/data/delos-ps";
 const char *const SYS_HOMEBREW_DIR = "/data/homebrew";
+const char *const SYS_DRIVES[] = { "/data", "/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/usb4", "/mnt/usb5",
+                                   "/mnt/usb6", "/mnt/usb7", "/mnt/ext0", "/mnt/ext1", NULL };
+
+/* A drive that isn't plugged in leaves an empty folder on the device above it. */
+int sys_drive_there(const char *path) {
+    char up[64];
+    struct stat a, b;
+    snprintf(up, sizeof up, "%s/..", path);
+    return !strncmp(path, "/data", 5) || (stat(path, &a) == 0 && stat(up, &b) == 0 && a.st_dev != b.st_dev);
+}
 
 int sys_elf_port(void) { return 9021; }
 

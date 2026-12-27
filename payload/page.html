@@ -25,6 +25,9 @@ label{display:block;color:var(--dim);font-size:14px;margin-bottom:10px}label inp
 #code{font-size:44px;letter-spacing:10px;color:#fff;font-weight:700}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;overflow:auto;margin:0}
 #msg{position:sticky;top:64px;z-index:1;background:#262d39;border:1px solid #3a4454;border-radius:9px;padding:11px 15px;margin-bottom:14px;color:#fff;overflow-wrap:anywhere}
+#pick{position:fixed;inset:0;background:#000b;z-index:9;display:flex;align-items:center;justify-content:center;padding:14px}
+#pick .box{background:var(--panel);border:1px solid #3a4454;border-radius:12px;padding:18px;width:100%;max-width:560px;max-height:94vh;overflow:auto}
+#pick select{display:block;width:100%;margin-top:3px}.dirs{max-height:32vh;overflow:auto;display:grid;gap:6px;margin-bottom:8px}.dirs button{text-align:left;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -35,7 +38,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
 <section id="moving" hidden></section>
 <div id="games">
  <section class="row"><input id="q" class="grow" type="search" placeholder="Search" aria-label="Search">
- <select id="sort" aria-label="Kind" hidden><option value="">Games and homebrew</option><option value="g">Games</option><option value="h">Homebrew</option></select>
+ <select id="sort" aria-label="Kind" hidden><option value="">Everything</option><option value="g">Games</option><option value="h">Homebrew</option><option value="r">ROMs</option></select>
+ <select id="sys" aria-label="System" hidden></select>
  <label style="margin:0">How to download <select id="route"><option value="proxy">Through this payload (proxy)</option><option value="http">System, plain http</option><option value="https">System, https</option></select></label></section>
  <div id="list"></div>
 </div>
@@ -56,6 +60,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
 </div>
 <section id="log" hidden><pre id="logtext"></pre></section>
 </main>
+<div id="pick" role="dialog" aria-modal="true" aria-labelledby="pick-t" hidden><div class="box">
+ <h2 id="pick-t"></h2>
+ <label>Save to <select id="pick-s"></select></label>
+ <label>Folder on this console <input id="pick-p" autocapitalize="off" spellcheck="false"></label>
+ <div id="pick-l" class="dirs"></div><p id="pick-f" class="d"></p>
+ <label><input id="pick-a" type="checkbox"> <span id="pick-at"></span></label>
+ <div class="row"><button class="p" id="pick-ok">Download here</button><button id="pick-no">Close</button></div>
+</div></div>
 <script>
 'use strict';
 var $=function(i){return document.getElementById(i)},st={},items=[],have={},codes={
@@ -80,19 +92,21 @@ var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(funct
   if(x.s===202||x.s===502||x.s===0)return;clearInterval(pt);$('pairing').hidden=true;if(x.s===200){say('Paired.');state().then(function(){show('games');load()})}else say(x.t,1)})},2500)})};
 $('quit').onclick=function(){if(confirm('Stop the payload?'+(st.proxying?' An install is going through it and will fail.':'')))post('/api/quit').then(function(){say('Stopped.',1)})};
 try{$('route').value=localStorage.route||'proxy'}catch(e){}
-$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=draw;
-var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
+$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=$('sys').onchange=function(){shown=60;draw()};var shown=60;
+var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload',rom:'ROM'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
 function load(){if(!st.server||!st.has_key){show('set');return}return get('/api/library').then(function(r){if(r.s===401){say('The server does not know this console any more. Pair it again.',1);show('set');return}
- if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id&&i.kind!=='app')ids[i.title_id]=1});
+ if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id&&i.kind!=='app'&&i.kind!=='rom')ids[i.title_id]=1});
  return post('/api/installed',{t:Object.keys(ids).join(',')}).then(function(x){have={};if(x.s===200)JSON.parse(x.t).forEach(function(i){have[i]=1});draw()})})}
-function draw(){$('sort').hidden=!items.some(function(i){return i.homebrew});var s=$('q').value.trim().toLowerCase(),w=$('sort').value,m={},order=[],L=$('list');L.textContent='';
- items.forEach(function(i){if(w&&(w==='h')!==!!i.homebrew)return;var k=i.platform+(i.homebrew?i.library+i.title:'')+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
- order.forEach(function(k){var g=m[k];if(s&&!g.some(function(i){return(i.title+' '+i.title_id).toLowerCase().indexOf(s)>=0}))return;
+function draw(){var S=$('sys'),roms=items.filter(function(i){return i.kind==='rom'}),was=S.value,names={};roms.forEach(function(i){names[i.platform]=1});$('sort').hidden=!roms.length&&!items.some(function(i){return i.homebrew});
+ S.hidden=!roms.length;S.textContent='';['All systems'].concat(Object.keys(names).sort()).forEach(function(n,x){var o=el('option','',n);o.value=x?n:'';S.appendChild(o)});S.value=names[was]?was:'';var s=$('q').value.trim().toLowerCase(),w=$('sort').value,m={},order=[],L=$('list');L.textContent='';
+ items.forEach(function(i){if(w&&w!==(i.kind==='rom'?'r':i.homebrew?'h':'g')||S.value&&i.platform!==S.value)return;var k=i.kind==='rom'?i.id:i.platform+(i.homebrew?i.library+i.title:'')+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
+ var count=0;order.forEach(function(k){var g=m[k];if(s&&!g.some(function(i){return(i.title+' '+i.title_id).toLowerCase().indexOf(s)>=0}))return;if(++count>shown)return;
   var main=g.filter(function(i){return i.kind==='game'})[0]||g[0],pic=g.filter(function(i){return i.has_icon})[0],sec=el('section','game'),img=pic?el('img'):el('div','ph'),box=el('div','grow');
   if(pic){img.loading='lazy';img.alt='';img.src='/api/icon/'+pic.id}sec.appendChild(img);sec.appendChild(box);box.appendChild(el('h2','',main.title));
-  var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'?'':main.title_id].filter(Boolean).join(' · ')+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);
+  var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'||main.kind==='rom'?'':main.title_id,main.year].filter(Boolean).join(' · ')+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);if(main.kind==='rom'||main.kind==='game'&&!main.homebrew)about(main,box);
   g.forEach(function(i){var row=el('div','item'),t=el('div','grow',kinds[i.kind]+' '+(i.kind==='dlc'?i.title+' ':'')+(i.version||'')+' · '+size(i.size));if(i.warning)t.appendChild(el('div','w',warns[i.warning]));
-   var b=el('button',i.kind==='game'||i.kind==='app'||i.kind==='payload'?'p':'',i.kind==='payload'?'Run':i.kind==='app'?'Copy':'Install');b.onclick=function(){(i.kind==='payload'?run:i.kind==='app'?copy:install)(i,b)};row.appendChild(t);row.appendChild(b);box.appendChild(row)});L.appendChild(sec)});
+   var b=el('button',i.kind==='rom'||i.kind==='game'||i.kind==='app'||i.kind==='payload'?'p':'',i.kind==='payload'?'Run':i.kind==='app'?'Copy':i.kind==='rom'?'Download':'Install');b.onclick=function(){(i.kind==='payload'?run:i.kind==='app'?copy:i.kind==='rom'?rom:install)(i,b)};row.appendChild(t);row.appendChild(b);if(i.kind==='rom'&&keep('always:'+i.title_id)){var c=el('button','','Folder…');c.more=1;c.onclick=function(){rom(i,c)};row.appendChild(c)}box.appendChild(row)});L.appendChild(sec)});
+ if(count>shown){var M=el('button','','Show more ('+(count-shown)+' left)');M.onclick=function(){shown+=100;draw()};L.appendChild(M)}
  if(!L.firstChild)L.appendChild(el('p','d',items.length?'Nothing matches.':'The server has no packages for you yet.'))}
 function install(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Install anyway?'))return;
  if(i.kind==='game'&&have[i.title_id]&&!confirm(i.title+' is already on this console. Installing it again removes the installed copy and its updates first. Go on?'))return;
@@ -104,9 +118,31 @@ function run(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.w
 function copy(i,b){if(i.warning&&!confirm('This folder looks like it is '+warns[i.warning]+'. Copy it anyway?'))return;
  if(!confirm('Copy '+i.title+' to /data/homebrew? Files of the same name there are replaced, others stay.'))return;
  b.disabled=true;post('/api/copy',{id:i.id}).then(function(r){b.disabled=false;if(r.s!==200)say(r.t,1);else copying()})}
-var wasBusy=false;function copying(){if(document.hidden)return;get('/api/copy').then(function(r){if(r.s!==200)return;var j=JSON.parse(r.t),C=$('copying');C.hidden=!j.busy;C.textContent='';
- if(j.busy){wasBusy=true;C.appendChild(el('div','','Copying '+j.name));C.appendChild(el('div','d',size(j.done)+' of '+size(j.total)+' · '+j.file+' of '+j.files+' files'));var b=el('div','bar'),i=el('i'),x=el('button','','Stop');i.style.width=(j.total?100*j.done/j.total:0)+'%';b.appendChild(i);C.appendChild(b);x.style.marginTop='10px';x.onclick=function(){post('/api/copy/cancel').then(copying)};C.appendChild(x)}
- else if(wasBusy){wasBusy=false;say(j.error?j.name+' was not copied: '+j.error:j.name+' is in /data/homebrew. Start it from the homebrew launcher.',!!j.error)}})}
+function about(i,box){var d=el('details','d'),s=el('summary','','About'),p=el('p');d.appendChild(s);d.appendChild(p);var got=0;d.ontoggle=function(){if(!d.open||got)return;got=1;get('/api/meta/'+i.id).then(function(r){var m=r.s===200?JSON.parse(r.t):{};
+ p.textContent=[[m.year,m.maker,(m.genres||[]).join(', '),m.score?m.score+'/100':''].filter(Boolean).join(' · '),m.summary].filter(Boolean).join('\n\n')||'Nothing is known about it yet.';p.style.whiteSpace='pre-line'})};box.appendChild(d)}
+function keep(k,v){try{if(v===undefined)return localStorage.getItem(k)||'';v===''?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){return''}}
+function folders(p){return post('/api/folders',{p:p}).then(function(r){return r.s===200?JSON.parse(r.t):null})}
+var pick=null;
+function rom(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Download it anyway?'))return;
+ if(keep('always:'+i.title_id)&&!pick&&keep('dir:'+i.title_id)&&!b.more){send(i,keep('dir:'+i.title_id),0);return}
+ var sys=i.title_id,ra='/data/homebrew/PPSA99169',last=keep('dir:'+sys),opts=[];pick=i;
+ Promise.all([folders(ra),folders('')]).then(function(x){if(last)opts.push(['Last used',last]);if(x[0]&&(x[0].folders.length))opts.push(['RetroArch',ra+'/content/'+sys]);opts.push(['ROMs folder','/data/roms/'+sys]);
+  ((x[1]||{}).folders||[]).forEach(function(d){if(d!=='/data')opts.push(['Drive '+d.split('/').pop(),d+'/roms/'+sys])});opts.push(['Another folder…','']);
+  $('pick-t').textContent=i.title+' · '+size(i.size);var S=$('pick-s');S.textContent='';opts.forEach(function(o){var e=el('option','',o[0]+(o[1]?' · '+o[1]:''));e.value=o[1];S.appendChild(e)});
+  $('pick-at').textContent='Always use this folder for '+i.platform+', without asking';$('pick-a').checked=!!keep('always:'+sys);$('pick-p').value=opts[0][1];$('pick').hidden=false;S.focus();look(opts[0][1])})}
+function look(p){var L=$('pick-l');L.textContent='';$('pick-f').textContent='';folders(p).then(function(d){if($('pick-p').value!==p)return;if(!d){$('pick-f').textContent='That folder can\'t be used. Choose one under /data or on a USB drive.';return}
+ if(p&&d.free<0)$('pick-f').textContent='This folder will be made.';else if(p)$('pick-f').textContent=size(d.free)+' free.';
+ function go(t,n){var b=el('button','',n);b.onclick=function(){$('pick-p').value=t;look(t)};L.appendChild(b)}
+ if(p){var up=p.replace(/\/[^\/]*$/,'');go(/^\/(data|mnt\/[^\/]+)$/.test(p)?'':up,'↑ Up')}
+ d.folders.sort().forEach(function(n){go(p?p+'/'+n:n,p?n:n)})})}
+$('pick-s').onchange=function(){$('pick-p').value=this.value;look(this.value)};$('pick-p').onchange=function(){this.value=this.value.trim().replace(/\/+$/,'');look(this.value)};
+$('pick-no').onclick=function(){$('pick').hidden=true;pick=null};document.addEventListener('keydown',function(e){if(e.key==='Escape'&&pick)$('pick-no').onclick()});
+$('pick-ok').onclick=function(){var i=pick,d=$('pick-p').value;if(!d)return;keep('dir:'+i.title_id,d);keep('always:'+i.title_id,$('pick-a').checked?'1':'');$('pick').hidden=true;pick=null;send(i,d,0)};
+var sent={};function send(i,d,r){var o={id:i.id,dir:d};if(r)o.replace=1;sent[i.title]={i:i,d:d};post('/api/copy',o).then(function(x){if(x.s!==200)say(x.t,1);else copying()})}
+var fin=-1;function copying(){if(document.hidden)return;get('/api/copy').then(function(r){if(r.s!==200)return;var j=JSON.parse(r.t),C=$('copying');C.hidden=!j.busy;C.textContent='';
+ if(j.busy){C.appendChild(el('div','','Copying '+j.name+(j.queued?' ('+j.queued+' more waiting)':'')));C.appendChild(el('div','d','to '+j.dir));C.appendChild(el('div','d',size(j.done)+' of '+size(j.total)+' · '+j.file+' of '+j.files+' files'));var b=el('div','bar'),i=el('i'),x=el('button','','Stop');i.style.width=(j.total?100*j.done/j.total:0)+'%';b.appendChild(i);C.appendChild(b);x.style.marginTop='10px';x.onclick=function(){post('/api/copy/cancel').then(copying)};C.appendChild(x);if(j.queued){var y=el('button','','Stop all');y.style.margin='10px 0 0 8px';y.onclick=function(){post('/api/copy/cancel',{all:1}).then(copying)};C.appendChild(y)}}
+ if(fin>=0&&j.finished>fin){var q=sent[j.last];if(/already there/.test(j.error)&&q&&q.i.kind==='rom'){delete sent[j.last];fin=j.finished;if(confirm(j.error+', in '+j.last_dir+', and it is a different file. Replace it?'))send(q.i,q.d,1);return}
+  say(j.error?j.last+' was not copied: '+j.error:j.last+' is in '+j.last_dir,!!j.error)}fin=j.finished})}
 function moving(){if(!st.has_key||document.hidden)return;get('/api/transfers').then(function(r){if(r.s!==200)return;var now=Date.now()/1000,l=JSON.parse(r.t).transfers.filter(function(x){return x.route!=='copy'&&x.route!=='send'&&(x.open||x.got<x.size&&now-x.active<600)}),M=$('moving');
  M.textContent='';M.hidden=!l.length;l.forEach(function(x){M.appendChild(el('div','',x.title));M.appendChild(el('div','d',size(x.got)+' of '+size(x.size)+' · '+size(x.speed)+'/s · '+x.route+(x.open?'':' · waiting for the console')));var b=el('div','bar'),i=el('i');i.style.width=(100*x.got/x.size)+'%';b.appendChild(i);M.appendChild(b);var c=el('button','','Cancel');c.style.margin='10px 0';c.onclick=function(){if(!confirm('Cancel '+x.title+'? The console may keep a failed entry under Downloads; delete it there.'))return;c.disabled=true;post('/api/cancel',{key:x.key}).then(function(r){if(r.s!==200)say(r.t,1);moving()})};M.appendChild(c)})})}
 state().then(load);setInterval(moving,3000);setInterval(copying,1500);

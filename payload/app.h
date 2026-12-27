@@ -53,10 +53,13 @@ void      client_close(client_t *c);
 /* ---- homebrew.c ---- */
 /* Hands an ELF to the console's own ELF loader. 0, or -1 with the reason in err. */
 int    elf_send(const char *base, const char *path, const conf_t *c, char *err, size_t cap);
-/* Copies an app folder to the homebrew folder, in a thread of its own; one at a time. */
-int    copy_start(const char *base, const char *path, const char *folder, const conf_t *c, char *err, size_t cap);
-void   copy_cancel(void);
+/* Queues the files behind a link to be copied into dir. */
+int    copy_add(const char *path, const char *dir, const char *name, int replace, const conf_t *c, char *err, size_t cap);
+void   copy_cancel(int all);
 size_t copy_state(char *out, size_t cap); /* JSON */
+int    path_ok(const char *p);              /* relative, no "..", nothing odd */
+int    folder_ok(const char *p);            /* absolute, on a drive we may write to */
+char  *folder_list(const char *p, size_t *len);
 
 /* ---- main.c ---- */
 size_t json_str(char *out, size_t cap, const char *s);
@@ -64,6 +67,8 @@ size_t json_str(char *out, size_t cap, const char *s);
 /* ---- sys_ps5.c / sys_host.c ---- */
 extern const char *const SYS_DATA_DIR;
 extern const char *const SYS_HOMEBREW_DIR;
+extern const char *const SYS_DRIVES[]; /* NULL-ended */
+int  sys_drive_there(const char *path);
 int  sys_elf_port(void);
 long long sys_free_bytes(const char *path);
 void sys_boot(void);                       /* privileges; logs what it found */

@@ -10,14 +10,14 @@
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
 > [!NOTE]
-> **Early days (0.2).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
+> **Early days (0.3).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
 >
 > | On a PS5 with 14.42 | |
 > |---|---|
 > | Payload, pairing, library | works |
 > | Installing a PS5 package over http | works |
 > | Proxy | downloads, but was slow in 0.2.0; the fix in 0.2.1 has not been tried on a console yet |
-> | https, **Run** and **Copy** for homebrew, PS4 packages, updates and add-ons | tested on Linux only |
+> | ROMs, https, **Run** and **Copy** for homebrew, PS4 packages, updates and add-ons | tested on Linux only |
 
 It is meant for packages you made from games you own, and for homebrew: packages, payloads and app folders. The console must already be able to run them (jailbreak and kstuff). This project does neither.
 
@@ -70,6 +70,8 @@ The games shown are made up.
 |---|---|
 | Library | several folders; each user sees all or some of them; games grouped with their updates and add-ons; half-downloaded files are flagged |
 | Homebrew | libraries of their own for packages, `.elf` payloads and app folders |
+| ROMs | 40 or so systems, copied to the folder you choose, with a queue |
+| Game information | story, year, genres, score and pictures from IGDB; box art for ROMs without a key |
 | Consoles | paired with a six-digit code; each has its own key that you can remove |
 | Installs | progress, cancel, history, signed links that expire |
 | Torrents | add a magnet or `.torrent` through your rtorrent |
@@ -127,7 +129,7 @@ An IP address works. On the payload's page enter `https://<server IP>:26490`, tu
 
 ## Homebrew
 
-Under **Admin → Libraries**, add a folder that holds **Homebrew**, or press **Make it homebrew** on one that is there. In such a library Delos PS also finds:
+Under **Admin → Libraries**, add a folder that holds **Homebrew**, or change what an existing one holds. In such a library Delos PS also finds:
 
 | What | On the console |
 |---|---|
@@ -138,6 +140,31 @@ Under **Admin → Libraries**, add a folder that holds **Homebrew**, or press **
 - A payload has full rights on the console. Only put ones you trust there: every user who sees the library can run them, and so can anyone on your home network who opens the payload's page.
 - Copying again fetches only the files that changed. Other files in the folder on the console, such as saves, stay.
 - In a library of games, payloads and folders are ignored. Only admins may add torrents to a homebrew library.
+
+## ROMs
+
+Add a library that holds **ROMs**, with a folder for each system, named as RetroArch and ES-DE name them: `nes`, `snes`, `n64`, `gb`, `gbc`, `gba`, `megadrive`, `psx`, `ps2`, `psp`, `saturn`, `dreamcast`, `arcade` and so on. Common other names (`genesis`, `ps1`) work too. Only use games you own.
+
+<img src="docs/images/server-roms.png" alt="A ROM's page with its story, year and picture" width="100%">
+
+- A `.cue`, `.gdi` or `.m3u` and the files it names are one game, and are copied together. `.zip`, `.7z` and `.chd` are taken as they are.
+- **Download** on the console's page asks where to save: RetroArch's folder when it is installed (`PPSA99169`), `/data/roms/<system>`, a USB drive, the folder used last, or any folder you pick. Tick **Always use this folder** to stop being asked for that system.
+- Downloads queue up, up to 200. A different file of the same name is only replaced after asking.
+
+<p align="center">
+  <img src="docs/images/payload-roms.png" alt="ROMs on the console's page" width="40%">
+  &nbsp;
+  <img src="docs/images/payload-folder.png" alt="Choosing the folder a ROM goes to" width="40%">
+</p>
+
+## Game information
+
+Under **Admin → Game information**:
+
+- **Box art for ROMs** comes from [libretro-thumbnails](https://github.com/libretro-thumbnails/libretro-thumbnails), on from the start and without a key. The file has to be named as No-Intro and Redump name it, like `Game (USA).sfc`.
+- **[IGDB](https://www.igdb.com)** adds the story, year, genres, maker, score and pictures, for ROMs and for PS4 and PS5 games. It is free for non-commercial use and needs a key: register an application at [dev.twitch.tv/console](https://dev.twitch.tv/console), then copy its Client ID and secret.
+
+Everything found is kept on your server. When the name isn't close enough nothing is filled in; an admin can choose the right game with **Find it on IGDB**. Arcade sets have short code names and have to be matched by hand.
 
 ## Good to know
 

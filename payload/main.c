@@ -361,7 +361,7 @@ static void install(req_t *q) {
     pthread_mutex_unlock(&install_lock);
 }
 
-/* Payloads go to the ELF loader, app folders to the homebrew folder. */
+/* Payloads go to the ELF loader, app folders and ROMs are copied. */
 static void homebrew(req_t *q, int run) {
     char id[40], err[256] = "";
     if (item_id(q, id) != 0) return;
@@ -371,8 +371,22 @@ static void homebrew(req_t *q, int run) {
     int rc = get_link(&c, id, run ? "send" : "copy", &l, err, sizeof err);
     if (rc == 0) {
         app_log("%s: %.200s", run ? "run" : "copy", l.title);
-        rc = run ? elf_send(c.server, l.path, &c, err, sizeof err)
-                 : copy_start(c.server, l.path, l.title_id, &c, err, sizeof err);
+        int rom = !strncmp(l.title_id, "rom:", 4);
+        char dir[512] = "", yes[4];
+        if (run) rc = elf_send(c.server, l.path, &c, err, sizeof err);
+        else if (rom) {
+            /* A ROM goes where the user says, an app to the homebrew folder. */
+            if (form(q->body, "dir", dir, sizeof dir) != 1 || !folder_ok(dir)) {
+                reply_text(q, 400, "that folder can't be used: choose one under /data or on a USB drive");
+                return;
+            }
+        } else if (path_ok(l.title_id) && !strchr(l.title_id, '/') && l.title_id[0] != '.')
+            snprintf(dir, sizeof dir, "%s/%s", SYS_HOMEBREW_DIR, l.title_id);
+        else {
+            reply_text(q, 502, "the folder's name cannot be used");
+            return;
+        }
+        if (!run) rc = copy_add(l.path, dir, l.title, !rom || form(q->body, "replace", yes, sizeof yes) == 1, &c, err, sizeof err);
     }
     if (rc != 0) {
         app_log("%s: %s", run ? "run" : "copy", err);
@@ -573,8 +587,9 @@ static void route(req_t *q) {
     if (get && !strcmp(p, "/api/state")) { state(q); return; }
     if (get && (!strcmp(p, "/api/library") || !strcmp(p, "/api/transfers"))) { pass_api(q, "GET", p); return; }
     if (get && !strncmp(p, "/api/icon/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, "GET", p); return; }
+    if (get && !strncmp(p, "/api/meta/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, "GET", p); return; }
     if (get && !strcmp(p, "/api/copy")) {
-        char b[1024];
+        char b[4096];
         reply(q, 200, "application/json", b, copy_state(b, sizeof b));
         return;
     }
@@ -590,9 +605,18 @@ static void route(req_t *q) {
         if (header(q->head, "X-Delos", x, sizeof x) != 1) { reply_text(q, 403, "missing X-Delos header"); return; }
         if (!strcmp(p, "/api/config")) { save_config(q); return; }
         if (!strcmp(p, "/api/install")) { install(q); return; }
+        if (!strcmp(p, "/api/folders")) {
+            char dir[512];
+            size_t n;
+            if (form(q->body, "p", dir, sizeof dir) < 0 || (*dir && !folder_ok(dir))) { reply_text(q, 400, "not a folder to look in"); return; }
+            char *b = folder_list(dir, &n);
+            if (b) reply(q, 200, "application/json", b, n);
+            free(b);
+            return;
+        }
         if (!strcmp(p, "/api/run")) { homebrew(q, 1); return; }
         if (!strcmp(p, "/api/copy")) { homebrew(q, 0); return; }
-        if (!strcmp(p, "/api/copy/cancel")) { copy_cancel(); reply_text(q, 200, "ok"); return; }
+        if (!strcmp(p, "/api/copy/cancel")) { copy_cancel(strstr(q->body, "all=1") != NULL); reply_text(q, 200, "ok"); return; }
         if (!strcmp(p, "/api/cancel")) {
             char key[40], path[96];
             if (form(q->body, "key", key, sizeof key) != 1 || !only(key, "0123456789abcdef")) { reply_text(q, 400, "bad request"); return; }

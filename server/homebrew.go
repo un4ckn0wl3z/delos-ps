@@ -124,7 +124,7 @@ func (it *Item) routeOK(route string) bool {
 	switch it.Kind {
 	case "payload":
 		return route == "send"
-	case "app":
+	case "app", "rom":
 		return route == "copy"
 	}
 	return route == "http" || route == "https" || route == "proxy"

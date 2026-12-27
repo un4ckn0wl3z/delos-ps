@@ -74,7 +74,38 @@ def payload(ca, out):
     shutil.move(ROOT + "/payload/delos-ps-host", out)
 payload(f"{W}/ca.pem", f"{W}/ps")
 
-env = dict(os.environ, DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1")
+# ---- ROMs, and stand-ins for IGDB, Twitch and the box art site ---
+roms = f"{W}/roms"
+JPG = b"\xff\xd8\xff" + os.urandom(3000); BOX = b"\x89PNG\r\n\x1a\n" + os.urandom(2000)
+romfiles = {"snes/Moon Hopper, The (USA) (Rev 1).sfc": os.urandom(5000), "psx/Night Rails 2 (Europe).cue": b'FILE "Night Rails 2 (Europe) (Track 1).bin" BINARY\r\n  TRACK 01 MODE2/2352\r\nFILE "Night Rails 2 (Europe) (Track 2).bin" BINARY\r\n',
+    "psx/Night Rails 2 (Europe) (Track 1).bin": os.urandom(3_000_000), "psx/Night Rails 2 (Europe) (Track 2).bin": os.urandom(700_000),
+    "psx/Twin Discs.m3u": b"Twin Discs (Disc 1).chd\nTwin Discs (Disc 2).chd\n", "psx/Twin Discs (Disc 1).chd": os.urandom(9000), "psx/Twin Discs (Disc 2).chd": os.urandom(9000),
+    "psx/Broken.cue": b'FILE "gone.bin" BINARY\n', "psx/Sneaky.cue": b'FILE "../snes/x.bin" BINARY\n', "loose/Tiny Cave.nes": os.urandom(400), "loose/what.iso": b"x" * 99, "snes/readme.txt": b"hi"}
+for n, b in romfiles.items(): os.makedirs(os.path.dirname(f"{roms}/{n}"), exist_ok=True); open(f"{roms}/{n}", "wb").write(b)
+import http.server
+asked = {"token": 0, "q": [], "art": [], "ok": True}
+class Sites(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, b, c=200): self.send_response(c); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.path == "/token":
+            asked["token"] += 1
+            return self.out(json.dumps({"access_token": "tok", "expires_in": 5000000}).encode()) if "client_secret=s3cret-value" in b else self.out(b"{}", 403)
+        if self.headers.get("Authorization") != "Bearer tok" or self.headers.get("Client-ID") != "cid": return self.out(b"{}", 401)
+        asked["q"].append(b)
+        hop = {"id": 11, "name": "The Moon Hopper", "summary": "Hop <b>far</b>.", "url": "https://www.igdb.com/games/moon-hopper", "first_release_date": 662688000, "total_rating": 81.6, "cover": {"image_id": "co1"}, "screenshots": [{"image_id": "sc1"}], "genres": [{"name": "Platform"}], "involved_companies": [{"developer": True, "company": {"name": "Maker"}}]}
+        rails = [{"id": 21, "name": "Night Rails"}, {"id": 23, "name": "Night Rails 3"}]
+        self.out(json.dumps([hop] if "Moon Hopper" in b or "id = 11" in b else rails if "Night Rails" in b else [{"id": 5, "name": "Five Game", "cover": {"image_id": "../../x"}}] if "Five Game" in b else []).encode())
+    def do_GET(self):
+        p = urllib.parse.unquote(self.path)
+        if p.startswith("/img/"): return self.out(JPG)
+        asked["art"].append(p)
+        if p.endswith("/Night Rails 2 (Europe).png"): return self.out(b"Night Rails 2 (World).png")
+        self.out(BOX if p.endswith("/Night Rails 2 (World).png") else b"no", 200 if p.endswith("/Night Rails 2 (World).png") else 404)
+import urllib.parse
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 9923), Sites).serve_forever, daemon=True).start()
+env = dict(os.environ, DELOSPS_IGDB_URL="http://127.0.0.1:9923", DELOSPS_TWITCH_URL="http://127.0.0.1:9923/token", DELOSPS_IGDB_IMG_URL="http://127.0.0.1:9923/img", DELOSPS_ART_URL="http://127.0.0.1:9923/art", DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1")
 def server():
     p = subprocess.Popen([f"{W}/server", "-root", games, "-data", f"{W}/data", "-pass", "secret123", "-listen", f":{SP}", "-tls-cert", f"{W}/s.crt", "-tls-key", f"{W}/s.key"], env=env, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL)
     procs.append(p); return p
@@ -116,7 +147,8 @@ for a in range(0, n, step):
 open("{W}/got", "w").write(u.split("//")[0] + " " + str(n) + " " + h.hexdigest())
 ''')
 os.chmod(hook, 0o755)
-shutil.rmtree("/tmp/delos-ps-host", ignore_errors=True)
+for d in ("host", "data", "usb"): shutil.rmtree(f"/tmp/delos-ps-{d}", ignore_errors=True)
+for d in ("data", "usb"): os.makedirs(f"/tmp/delos-ps-{d}")
 loaded = []
 def loader():
     l = socket.create_server(("127.0.0.1", 9921))
@@ -222,7 +254,7 @@ try:
     check("payloads outside a homebrew library are left alone", not any(i["file"] == "stray.elf" for i in S("/api/library")[1]["items"]))
     S("/api/admin/libraries", {"name": "Homebrew", "path": brew})
     check("not even listed before it is marked", [i["file"] for i in S("/api/library")[1]["items"] if i["library"] != g["library"]] == ["home.pkg"])
-    hid = next(l["id"] for l in S("/api/admin/libraries")[1]["libraries"] if l["name"] == "Homebrew"); S("/api/admin/libraries/" + hid, {"homebrew": True})
+    hid = next(l["id"] for l in S("/api/admin/libraries")[1]["libraries"] if l["name"] == "Homebrew"); S("/api/admin/libraries/" + hid, {"type": "homebrew"})
     hb = {i["file"]: i for i in S("/api/library")[1]["items"] if i.get("homebrew")}
     check("homebrew is found", {k: v["kind"] for k, v in hb.items()} == {"home.pkg": "game", "tool.elf": "payload", "same.bin": "payload", "apps/My App": "app"}, hb)
     a = hb["apps/My App"]
@@ -232,7 +264,7 @@ try:
     check("a payload reaches the ELF loader whole", c == 200 and loaded == [ELF], b)
     check("what it prints is in the log", "hello from the payload" in P("/api/log")[1])
     check("a game can't be run, a payload can't be installed", P("/api/run", f"id={g['id']}")[0] == 502 and P("/api/install", f"id={hb['tool.elf']['id']}&route=proxy")[0] == 502 and len(loaded) == 1)
-    dest = "/tmp/delos-ps-host/homebrew/My App"; os.makedirs(dest); open(dest + "/save.dat", "w").write("mine")
+    dest = "/tmp/delos-ps-data/homebrew/My App"; os.makedirs(dest); open(dest + "/save.dat", "w").write("mine")
     def copy(i, n=600):
         r = P("/api/copy", f"id={i}")
         for _ in range(n):
@@ -252,7 +284,6 @@ try:
     check("only listed files are served", all(req(plain, f"{kd}{lk}/file?p={p}")[0] == 404 for p in ("data/link", "../tool.elf", "/etc/passwd", "data")))
 
     # a hostile server's file list
-    import http.server
     class Evil(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def out(self, b): self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -260,7 +291,57 @@ try:
         def do_GET(self): self.out(b"3 1 ok.txt\n4 1 ../../evil.txt\n" if self.path.endswith("files") else b"evil")
     ev = http.server.ThreadingHTTPServer(("127.0.0.1", 9922), Evil); threading.Thread(target=ev.serve_forever, daemon=True).start()
     P("/api/config", "server=http://127.0.0.1:9922"); r, j = copy(a["id"]); P("/api/config", f"server=https://localhost:{SP}")
-    check("a path out of the folder is refused before anything is written", "won't write" in j["error"] and not os.path.exists("/tmp/delos-ps-host/evil.txt") and not os.path.exists(dest + "/ok.txt"), j)
+    check("a path out of the folder is refused before anything is written", "won't write" in j["error"] and not os.path.exists("/tmp/delos-ps-data/evil.txt") and not os.path.exists(dest + "/ok.txt"), j)
+
+    # ---- ROMs ---
+    S("/api/admin/libraries", {"name": "Retro", "path": roms, "type": "roms"})
+    rl = lambda: {i["file"]: i for i in S("/api/library")[1]["items"] if i["kind"] == "rom"}
+    R = rl(); hop, rails, twin = R["snes/Moon Hopper, The (USA) (Rev 1).sfc"], R["psx/Night Rails 2 (Europe).cue"], R["psx/Twin Discs.m3u"]
+    check("ROMs are found, tracks and discs with their game", len(R) == 4 and R["loose/Tiny Cave.nes"]["platform"] == "NES", list(R))
+    check("names are tidied", (hop["title"], hop["version"], hop["platform"]) == ("The Moon Hopper", "USA, Rev 1", "SNES"), hop)
+    sk = {x["file"]: x["reason"] for x in S("/api/admin/libraries")[1]["skipped"]}
+    check("what can't be used says why", "missing" in sk["psx/Broken.cue"] and "another folder" in sk["psx/Sneaky.cue"] and "which system" in sk["loose/what.iso"], sk)
+    def settle():
+        time.sleep(.5)
+        for _ in range(100):
+            if not S("/api/admin/meta")[1]["left"]: return
+            time.sleep(.1)
+    settle(); R = rl()
+    check("box art without a key, following the site's pointers", R[rails["file"]]["has_icon"] and req(web, f"http://127.0.0.1:{SP}/api/icon/{rails['id']}")[1] == BOX and not R[hop["file"]]["has_icon"])
+    S("/api/admin/settings", {"igdbId": "cid", "igdbSecret": "wrong"}); settle()
+    check("a wrong key is said plainly", "check the Client ID" in S("/api/admin/meta")[1]["error"], S("/api/admin/meta")[1])
+    r = S("/api/admin/settings", {"igdbSecret": "s3cret-value"})[1]; settle()
+    check("the secret never comes back", "s3cret" not in json.dumps(r) + json.dumps(S("/api/admin/settings")[1]) and r["igdbSet"])
+    m1 = S("/api/meta/" + hop["id"])[1]; R = rl()
+    check("IGDB fills a game in", (m1["name"], m1["year"], m1["genres"], m1["maker"], m1["score"]) == ("The Moon Hopper", 1991, ["Platform"], "Maker", 82) and R[hop["file"]]["year"] == 1991, m1)
+    check("its cover and background", all(req(web, f"http://127.0.0.1:{SP}/api/{x}/{hop['id']}")[1] == JPG for x in ("icon", "pic")))
+    check("part 2 is not taken for part 1 or 3", S("/api/meta/" + rails["id"])[1]["igdb"] == 0)
+    check("a package keeps its own cover, a strange picture name is not asked for", S("/api/meta/" + p5["id"])[1]["igdb"] == 5 and req(web, f"http://127.0.0.1:{SP}/api/icon/{p5['id']}")[1] == PNG)
+    check("searched on the right system", any("platforms = (19,58)" in q for q in asked["q"]))
+    n = len(asked["q"]); S("/api/admin/rescan", {}); settle(); check("nothing is asked for twice", len(asked["q"]) == n)
+    check("an admin can correct a match", S("/api/admin/meta/" + rails["id"], {"igdb": 11})[0] == 200 and S("/api/meta/" + rails["id"])[1]["fixed"])
+    check("a console can't", S("/api/admin/meta/" + rails["id"], {"igdb": 0}, op=plain, headers=B)[0] == 401)
+
+    def wait_copy(n=600):
+        for _ in range(n):
+            j = json.loads(P("/api/copy")[1])
+            if not j["busy"]: return j
+            time.sleep(.1)
+    D = "/tmp/delos-ps-data"
+    fo = lambda p: P("/api/folders", "p=" + urllib.parse.quote(p))
+    check("folders can be looked through", json.loads(fo("")[1])["folders"] == [D, "/tmp/delos-ps-usb"] and "homebrew" in json.loads(fo(D)[1])["folders"])
+    check("but only on the drives", all(fo(p)[0] == 400 for p in ("/etc", D + "/../x", "/", "/tmp/delos-ps-database", "/tmp/delos-ps-host")))
+    f0 = json.loads(P("/api/copy")[1])["finished"]
+    for i, d in ((hop, D + "/roms/snes"), (rails, "/tmp/delos-ps-usb/my games/psx"), (twin, D + "/roms/psx")): P("/api/copy", f"id={i['id']}&dir=" + urllib.parse.quote(d))
+    j = wait_copy()
+    same = lambda src, dst: open(f"{roms}/{src}", "rb").read() == open(dst, "rb").read() if os.path.exists(dst) else False
+    check("three ROMs queue up and land where they were sent", j["finished"] == f0 + 3 and j["error"] == "" and same(hop["file"], D + "/roms/" + hop["file"]) and same("psx/Night Rails 2 (Europe) (Track 2).bin", "/tmp/delos-ps-usb/my games/psx/Night Rails 2 (Europe) (Track 2).bin") and sorted(os.listdir(D + "/roms/psx")) == ["Twin Discs (Disc 1).chd", "Twin Discs (Disc 2).chd", "Twin Discs.m3u"], j)
+    check("a folder off the drives is refused", P("/api/copy", f"id={hop['id']}&dir=/etc/x")[0] == 400 and P("/api/copy", f"id={hop['id']}")[0] == 400)
+    open(D + "/roms/" + hop["file"], "wb").write(b"mine")
+    P("/api/copy", f"id={hop['id']}&dir={D}/roms/snes"); j = wait_copy()
+    check("a different file there is not overwritten unasked", "already there" in j["error"] and open(D + "/roms/" + hop["file"], "rb").read() == b"mine", j)
+    P("/api/copy", f"id={hop['id']}&dir={D}/roms/snes&replace=1"); j = wait_copy()
+    check("but is when told to", j["error"] == "" and same(hop["file"], D + "/roms/" + hop["file"]))
 
     # the server restarts in the middle of an install
     tok = req(plain, f"http://127.0.0.1:{SP}/api/link", f"id={g['id']}&route=proxy", headers={**B, "Content-Type": "application/x-www-form-urlencoded"})[1].decode().split("\n")[0]
@@ -320,7 +401,7 @@ try:
     o.kill(); o.wait(); o = own_server("own2"); c, b = P("/api/library"); check("https by IP: another server is noticed", c == 502 and "when you paired" in b, b)
     P("/api/config", f"server=http://{ip}"); check("http by IP", P("/api/pair/start", "name=PS5")[0] == 200)
     log = open(f"{W}/ps.log").read() + open(f"{W}/server.log").read()
-    check("no keys or links in the logs", key not in log and tok.split("/")[2] not in log)
+    check("no keys or links in the logs", "s3cret" not in log and key not in log and tok.split("/")[2] not in log)
     check("no memory errors", "Sanitizer" not in log and "runtime error" not in log)
 finally:
     for p in procs: p.kill()

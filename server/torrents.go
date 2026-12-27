@@ -167,7 +167,7 @@ func (s *Server) torrentRoutes(mux *http.ServeMux) {
 			httpErr(w, 400, "pick a library")
 			return
 		}
-		if lib.Homebrew && !isAdmin(r) {
+		if lib.Type == "homebrew" && !isAdmin(r) {
 			httpErr(w, 403, "only an admin may add to a homebrew library")
 			return
 		}

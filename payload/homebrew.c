@@ -2,6 +2,7 @@
 #include "app.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -123,15 +124,25 @@ int elf_send(const char *base, const char *path, const conf_t *c, char *err, siz
     return 0;
 }
 
-/* ---------- app folders ---------- */
+/* ---------- app folders and ROMs ---------- */
+
+#define MAX_QUEUE 200
+
+/* One thing to copy: every file on the server's list, into dir. */
+typedef struct {
+    conf_t conf;
+    char   path[URL_CAP]; /* /dl/<token>/files */
+    char   dir[PATH_CAP];
+    char   name[160];
+    int    replace;       /* may files of the same name that differ be replaced? */
+} job_t;
 
 static struct {
     pthread_mutex_t lock;
-    int             busy, files, file;
+    job_t          *queue[MAX_QUEUE];
+    int             queued, busy, files, file, finished;
     long long       total, done;
-    char            name[80], error[256];
-    conf_t          conf;
-    char            base[256], path[URL_CAP];
+    char            name[160], dir[PATH_CAP], error[256], last[160], last_dir[PATH_CAP];
 } job = { .lock = PTHREAD_MUTEX_INITIALIZER };
 static atomic_int stop;
 
@@ -143,7 +154,7 @@ static void note(long long add, int file) {
 }
 
 /* Relative, no "..", nothing odd: the list comes over the network. */
-static int path_ok(const char *p) {
+int path_ok(const char *p) {
     if (!*p || strlen(p) >= PATH_CAP) return 0;
     for (const char *s = p;; ) {
         size_t n = strcspn(s, "/");
@@ -165,6 +176,7 @@ static void url_encode(char *out, const char *s) {
     *out = 0;
 }
 
+/* Makes the folders on the way to full, from byte `from` on. */
 static int make_parents(char *full, size_t from) {
     for (char *p = full + from; (p = strchr(p, '/')); p++) {
         *p = 0;
@@ -177,9 +189,9 @@ static int make_parents(char *full, size_t from) {
 }
 
 /* One file, by way of a .part beside it, so a running app never sees half of one. */
-static int get_file(const char *dl, const char *rel, const char *full, long long size, long long mtime, char *buf, size_t bufcap,
+static int get_file(const job_t *J, const char *dl, const char *rel, const char *full, long long size, long long mtime, char *buf, size_t bufcap,
                     char *err, size_t cap) {
-    char part[1024], url[URL_CAP + PATH_CAP * 3 + 16], range[64];
+    char part[PATH_CAP * 2 + 16], url[URL_CAP + PATH_CAP * 3 + 16], range[64];
     snprintf(part, sizeof part, "%s.part", full);
     int n = snprintf(url, sizeof url, "%s/file?p=", dl);
     url_encode(url + n, rel);
@@ -192,7 +204,7 @@ static int get_file(const char *dl, const char *rel, const char *full, long long
         if (tries) sleep(tries < 5 ? 1 : 5);
         snprintf(range, sizeof range, "Range: bytes=%lld-\r\n", at);
         reply_t r;
-        client_t *up = client_open("GET", job.base, url, at ? range : NULL, NULL, &job.conf, &r, err, cap);
+        client_t *up = client_open("GET", J->conf.server, url, at ? range : NULL, NULL, &J->conf, &r, err, cap);
         if (up && (r.status != (at ? 206 : 200) || r.length != size - at)) {
             snprintf(err, cap, "%.150s changed on the server (HTTP %d), start again", rel, r.status);
             client_close(up);
@@ -224,42 +236,54 @@ static int get_file(const char *dl, const char *rel, const char *full, long long
     return rc;
 }
 
-static void *copy_worker(void *arg) {
-    (void)arg;
-    char err[256] = "", full[900], dl[URL_CAP], list_path[URL_CAP + 16];
-    snprintf(list_path, sizeof list_path, "%s", job.path);
-    snprintf(dl, sizeof dl, "%s", job.path);
+/* USB drives keep times to two seconds. */
+static int same_file(const struct stat *st, long long size, long long mtime) {
+    long long d = (long long)st->st_mtime - mtime;
+    return st->st_size == size && d >= -2 && d <= 2;
+}
+
+static void copy_one(const job_t *J, char err[256]) {
+    char full[PATH_CAP * 2 + 8], dl[URL_CAP], list_path[URL_CAP + 16];
+    snprintf(list_path, sizeof list_path, "%s", J->path);
+    snprintf(dl, sizeof dl, "%s", J->path);
     *strrchr(dl, '/') = 0; /* /dl/<token>/files -> /dl/<token> */
-    size_t len = 0, bufcap = 256 * 1024;
-    char *buf = malloc(bufcap), *list = buf ? fetch(job.base, list_path, &job.conf, MAX_LIST, &len, err, sizeof err) : NULL;
+    size_t len = 0, bufcap = 256 * 1024, top = strcspn(J->dir + 1, "/") + 2;
+    char *buf = malloc(bufcap), *list = buf ? fetch(J->conf.server, list_path, &J->conf, MAX_LIST, &len, err, 256) : NULL;
     if (!list) goto out;
 
-    /* First the whole list: every path good, enough room. */
+    /* First the whole list: every path good, nothing in the way, enough room. */
     long long total = 0, need = 0;
     int files = 0;
     for (char *l = list, *nl; *l; l = nl + 1) {
         long long size, mtime;
         int o = 0;
-        if (!(nl = strchr(l, '\n'))) { snprintf(err, sizeof err, "the file list was cut short"); goto out; }
+        if (!(nl = strchr(l, '\n'))) { snprintf(err, 256, "the file list was cut short"); goto out; }
         *nl = 0;
         if (sscanf(l, "%lld %lld %n", &size, &mtime, &o) != 2 || !o || size < 0 || !path_ok(l + o)) {
-            snprintf(err, sizeof err, "the server's file list has a path this payload won't write");
+            snprintf(err, 256, "the server's file list has a path this payload won't write");
             goto out;
         }
-        *nl = '\n';
         total += size;
         files++;
         struct stat st;
-        snprintf(full, sizeof full, "%s/%s/%.*s", SYS_HOMEBREW_DIR, job.name, (int)(nl - l - o), l + o);
-        if (stat(full, &st) != 0 || st.st_size != size || st.st_mtime != mtime) need += size;
+        snprintf(full, sizeof full, "%s/%s", J->dir, l + o);
+        int there = stat(full, &st) == 0;
+        if (there && !S_ISREG(st.st_mode)) { snprintf(err, 256, "%.150s is a folder there", l + o); goto out; }
+        if (there && !same_file(&st, size, mtime) && !J->replace) {
+            snprintf(err, 256, "another %.150s is already there", l + o);
+            goto out;
+        }
+        if (!there || !same_file(&st, size, mtime)) need += size;
+        *nl = '\n';
     }
     pthread_mutex_lock(&job.lock);
     job.total = total;
     job.files = files;
     pthread_mutex_unlock(&job.lock);
-    mkdir(SYS_HOMEBREW_DIR, 0755);
-    long long room = sys_free_bytes(SYS_HOMEBREW_DIR);
-    if (room >= 0 && room < need + (64ll << 20)) { snprintf(err, sizeof err, "not enough free space"); goto out; }
+    snprintf(full, sizeof full, "%s/", J->dir);
+    if (make_parents(full, top) != 0) { snprintf(err, 256, "cannot make the folder %.180s: %s", J->dir, strerror(errno)); goto out; }
+    long long room = sys_free_bytes(J->dir);
+    if (room >= 0 && room < need + (64ll << 20)) { snprintf(err, 256, "not enough free space"); goto out; }
 
     for (char *l = list, *nl; *l; l = nl + 1) {
         long long size, mtime;
@@ -268,17 +292,17 @@ static void *copy_worker(void *arg) {
         *nl = 0;
         if (sscanf(l, "%lld %lld %n", &size, &mtime, &o) != 2) goto out;
         struct stat st;
-        snprintf(full, sizeof full, "%s/%s/%s", SYS_HOMEBREW_DIR, job.name, l + o);
-        if (stat(full, &st) == 0 && st.st_size == size && st.st_mtime == mtime) note(size, 1); /* here already */
+        snprintf(full, sizeof full, "%s/%s", J->dir, l + o);
+        if (stat(full, &st) == 0 && same_file(&st, size, mtime)) note(size, 1); /* here already */
         else {
-            if (make_parents(full, strlen(SYS_HOMEBREW_DIR) + 1) != 0) {
-                snprintf(err, sizeof err, "cannot make a folder for %.150s: %s", l + o, strerror(errno));
+            if (make_parents(full, strlen(J->dir) + 1) != 0) {
+                snprintf(err, 256, "cannot make a folder for %.150s: %s", l + o, strerror(errno));
                 goto out;
             }
             *err = 0;
-            if (get_file(dl, l + o, full, size, mtime, buf, bufcap, err, sizeof err) != 0) {
-                if (atomic_load(&stop)) snprintf(err, sizeof err, "stopped");
-                else if (!*err) snprintf(err, sizeof err, "cannot write %.150s", l + o);
+            if (get_file(J, dl, l + o, full, size, mtime, buf, bufcap, err, 256) != 0) {
+                if (atomic_load(&stop)) snprintf(err, 256, "stopped");
+                else if (!*err) snprintf(err, 256, "cannot write %.150s", l + o);
                 goto out;
             }
             *err = 0;
@@ -287,62 +311,154 @@ static void *copy_worker(void *arg) {
     }
     strcat(list_path, "?done=1");
     char ignore[256];
-    free(fetch(job.base, list_path, &job.conf, 1024, &len, ignore, sizeof ignore));
+    free(fetch(J->conf.server, list_path, &J->conf, 1024, &len, ignore, sizeof ignore));
 out:
     free(list);
     free(buf);
-    app_log("copy: %s: %s", job.name, *err ? err : "done");
-    if (!*err) {
-        char msg[128];
-        snprintf(msg, sizeof msg, "Delos PS: %s is in the homebrew folder", job.name);
+}
+
+static void *copy_worker(void *arg) {
+    (void)arg;
+    int good = 0;
+    for (;;) {
+        pthread_mutex_lock(&job.lock);
+        if (!job.queued) {
+            job.busy = 0;
+            pthread_mutex_unlock(&job.lock);
+            break;
+        }
+        job_t *J = job.queue[0];
+        memmove(job.queue, job.queue + 1, (size_t)--job.queued * sizeof *job.queue);
+        job.total = job.done = job.files = job.file = 0;
+        snprintf(job.name, sizeof job.name, "%s", J->name);
+        snprintf(job.dir, sizeof job.dir, "%s", J->dir);
+        atomic_store(&stop, 0);
+        pthread_mutex_unlock(&job.lock);
+
+        char err[256] = "";
+        copy_one(J, err);
+        app_log("copy: %s to %s: %s", J->name, J->dir, *err ? err : "done");
+        good += !*err;
+        pthread_mutex_lock(&job.lock);
+        memcpy(job.error, err, sizeof job.error);
+        snprintf(job.last, sizeof job.last, "%s", J->name);
+        snprintf(job.last_dir, sizeof job.last_dir, "%s", J->dir);
+        job.finished++;
+        pthread_mutex_unlock(&job.lock);
+        free(J);
+    }
+    if (good) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "Delos PS: %d copied to this console", good);
         sys_notify(msg);
     }
-    pthread_mutex_lock(&job.lock);
-    memcpy(job.error, err, sizeof job.error);
-    job.busy = 0;
-    pthread_mutex_unlock(&job.lock);
     return NULL;
 }
 
-int copy_start(const char *base, const char *path, const char *folder, const conf_t *c, char *err, size_t cap) {
-    if (!path_ok(folder) || strchr(folder, '/') || folder[0] == '.' || strlen(folder) >= sizeof job.name || !strrchr(path, '/')) {
-        snprintf(err, cap, "the folder's name cannot be used");
-        return -1;
-    }
+int copy_add(const char *path, const char *dir, const char *name, int replace, const conf_t *c, char *err, size_t cap) {
+    if (!strrchr(path, '/') || strlen(dir) >= PATH_CAP) { snprintf(err, cap, "bad request"); return -1; }
+    job_t *J = calloc(1, sizeof *J);
+    if (!J) { snprintf(err, cap, "out of memory"); return -1; }
+    J->conf = *c;
+    J->replace = replace;
+    snprintf(J->path, sizeof J->path, "%s", path);
+    snprintf(J->dir, sizeof J->dir, "%s", dir);
+    snprintf(J->name, sizeof J->name, "%s", name);
+    int rc = 0;
     pthread_mutex_lock(&job.lock);
-    if (job.busy) {
-        snprintf(err, cap, "%s is still being copied", job.name);
-        pthread_mutex_unlock(&job.lock);
-        return -1;
+    if (job.queued == MAX_QUEUE) {
+        snprintf(err, cap, "%d are waiting already", MAX_QUEUE);
+        rc = -1;
+    } else {
+        job.queue[job.queued++] = J;
+        if (!job.busy) {
+            pthread_attr_t at;
+            pthread_attr_init(&at);
+            pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+            pthread_attr_setstacksize(&at, 512 * 1024);
+            pthread_t t;
+            job.busy = 1;
+            if (pthread_create(&t, &at, copy_worker, NULL) != 0) {
+                job.busy = 0;
+                job.queued--;
+                snprintf(err, cap, "could not start");
+                rc = -1;
+            }
+        }
     }
-    job.busy = 1;
-    job.total = job.done = job.files = job.file = 0;
-    job.error[0] = 0;
-    job.conf = *c;
-    snprintf(job.name, sizeof job.name, "%s", folder);
-    snprintf(job.base, sizeof job.base, "%s", base);
-    snprintf(job.path, sizeof job.path, "%s", path);
-    atomic_store(&stop, 0);
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&at, 512 * 1024);
-    pthread_t t;
-    int rc = pthread_create(&t, &at, copy_worker, NULL);
-    if (rc != 0) { job.busy = 0; snprintf(err, cap, "could not start"); }
     pthread_mutex_unlock(&job.lock);
-    return rc ? -1 : 0;
+    if (rc) free(J);
+    return rc;
 }
 
-void copy_cancel(void) { atomic_store(&stop, 1); }
+/* Stops the one running; with all, forgets the ones waiting too. */
+void copy_cancel(int all) {
+    pthread_mutex_lock(&job.lock);
+    while (all && job.queued) free(job.queue[--job.queued]);
+    atomic_store(&stop, 1);
+    pthread_mutex_unlock(&job.lock);
+}
 
 size_t copy_state(char *out, size_t cap) {
-    char name[200], error[600];
+    char name[400], dir[PATH_CAP * 2], error[600], last[400], last_dir[PATH_CAP * 2];
     pthread_mutex_lock(&job.lock);
     json_str(name, sizeof name, job.name);
+    json_str(dir, sizeof dir, job.dir);
     json_str(error, sizeof error, job.error);
-    int n = snprintf(out, cap, "{\"busy\":%s,\"name\":\"%s\",\"error\":\"%s\",\"total\":%lld,\"done\":%lld,\"files\":%d,\"file\":%d}",
-                     job.busy ? "true" : "false", name, error, job.total, job.done, job.files, job.file);
+    json_str(last, sizeof last, job.last);
+    json_str(last_dir, sizeof last_dir, job.last_dir);
+    int n = snprintf(out, cap,
+                     "{\"busy\":%s,\"name\":\"%s\",\"dir\":\"%s\",\"total\":%lld,\"done\":%lld,\"files\":%d,\"file\":%d,"
+                     "\"queued\":%d,\"finished\":%d,\"last\":\"%s\",\"last_dir\":\"%s\",\"error\":\"%s\"}",
+                     job.busy ? "true" : "false", name, dir, job.total, job.done, job.files, job.file, job.queued, job.finished,
+                     last, last_dir, error);
     pthread_mutex_unlock(&job.lock);
     return n < (int)cap ? (size_t)n : cap - 1;
+}
+
+/* ---------- choosing a folder ---------- */
+
+/* An absolute path under one of the drives, with nothing odd in it, and not our own folder. */
+int folder_ok(const char *p) {
+    if (p[0] != '/' || !path_ok(p + 1)) return 0;
+    size_t own = strlen(SYS_DATA_DIR);
+    if (!strncmp(p, SYS_DATA_DIR, own) && (!p[own] || p[own] == '/')) return 0;
+    for (const char *const *r = SYS_DRIVES; *r; r++) {
+        size_t n = strlen(*r);
+        if (!strncmp(p, *r, n) && (!p[n] || p[n] == '/')) return sys_drive_there(*r);
+    }
+    return 0;
+}
+
+/* Folders in p, or the drives when p is empty: {"path":..., "free":n, "folders":[...]} */
+char *folder_list(const char *p, size_t *len) {
+    size_t cap = 256 * 1024, n;
+    char *out = malloc(cap), q[1600];
+    if (!out) return NULL;
+    json_str(q, sizeof q, p);
+    n = (size_t)snprintf(out, cap, "{\"path\":\"%s\",\"free\":%lld,\"folders\":[", q, *p ? sys_free_bytes(p) : -1);
+    int any = 0;
+    if (!*p) {
+        for (const char *const *r = SYS_DRIVES; *r; r++) {
+            struct stat st;
+            /* An empty mount point is a drive that isn't plugged in: it is on its parent's device. */
+            if (stat(*r, &st) != 0 || !S_ISDIR(st.st_mode) || !sys_drive_there(*r)) continue;
+            n += (size_t)snprintf(out + n, cap - n, "%s\"%s\"", any++ ? "," : "", *r);
+        }
+    } else {
+        DIR *d = opendir(p);
+        struct dirent *e;
+        while (d && (e = readdir(d)) && n + 1700 < cap) {
+            char full[PATH_CAP * 2];
+            struct stat st;
+            if (e->d_name[0] == '.' || (size_t)snprintf(full, sizeof full, "%s/%s", p, e->d_name) >= PATH_CAP || !folder_ok(full) ||
+                stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            json_str(q, sizeof q, e->d_name);
+            n += (size_t)snprintf(out + n, cap - n, "%s\"%s\"", any++ ? "," : "", q);
+        }
+        if (d) closedir(d);
+    }
+    n += (size_t)snprintf(out + n, cap - n, "]}");
+    *len = n;
+    return out;
 }

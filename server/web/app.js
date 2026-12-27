@@ -70,10 +70,10 @@ window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 const every = (ms, f) => { const mine = run; timer = setInterval(() => { if (mine === run && !document.hidden) f().catch(() => {}); }, ms); };
 
 const warnings = { incomplete: 'incomplete', sparse: 'may still be downloading', downloading: 'still downloading' };
-const kinds = { game: 'Game', patch: 'Update', dlc: 'Add-on', other: 'Other', app: 'App folder', payload: 'Payload' };
+const kinds = { game: 'Game', patch: 'Update', dlc: 'Add-on', other: 'Other', app: 'App folder', payload: 'Payload', rom: 'ROM' };
 function group(items) {
   const m = new Map();
-  for (const it of items) { const k = it.platform + (it.kind === 'app' || it.homebrew ? it.library + it.title : '') + (it.title_id || it.id); if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
+  for (const it of items) { const k = it.kind === 'rom' ? it.id : it.platform + (it.kind === 'app' || it.homebrew ? it.library + it.title : '') + (it.title_id || it.id); if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
   return [...m.values()].map(list => ({ list, main: list.find(x => x.kind === 'game') || list[0], icon: list.find(x => x.has_icon) }));
 }
 const cover = g => g.icon ? el('img', { class: 'cover', loading: 'lazy', alt: '', src: 'api/icon/' + g.icon.id }) : el('div', { class: 'cover' });
@@ -81,31 +81,61 @@ const cover = g => g.icon ? el('img', { class: 'cover', loading: 'lazy', alt: ''
 async function libraryPage(box) {
   const d = await api('api/library');
   const q = el('input', { type: 'search', placeholder: 'Search by name or title ID', 'aria-label': 'Search' });
-  const plat = el('select', { 'aria-label': 'Platform' }, ...['PS4 and PS5', 'PS5', 'PS4'].map((t, i) => el('option', { value: i ? t : '' }, t)));
-  const sort = el('select', { 'aria-label': 'Kind' }, [['', 'Games and homebrew'], ['g', 'Games'], ['h', 'Homebrew']].map(([v, t]) => el('option', { value: v }, t)));
+  const plats = [...new Set(d.items.map(i => i.platform).filter(Boolean))].sort();
+  const plat = el('select', { 'aria-label': 'Platform' }, el('option', { value: '' }, 'All systems'), plats.map(t => el('option', { value: t }, t)));
+  const sortOf = i => i.kind === 'rom' ? 'r' : i.homebrew ? 'h' : 'g';
+  const sort = el('select', { 'aria-label': 'Kind' }, [['', 'Everything'], ['g', 'Games'], ['h', 'Homebrew'], ['r', 'ROMs']].map(([v, t]) => el('option', { value: v }, t)));
   const lib = el('select', { 'aria-label': 'Library' }, el('option', { value: '' }, 'All libraries'), d.libraries.map(l => el('option', { value: l.id }, l.name)));
   const out = el('div'), detail = el('div', { style: 'scroll-margin-top:70px' });
+  let shown = 120;
   const draw = () => {
     const s = q.value.trim().toLowerCase();
-    const gs = group(d.items.filter(i => (!plat.value || i.platform === plat.value) && (!lib.value || i.library === lib.value) && (!sort.value || (sort.value === 'h') === !!i.homebrew)))
+    const gs = group(d.items.filter(i => (!plat.value || i.platform === plat.value) && (!lib.value || i.library === lib.value) && (!sort.value || sort.value === sortOf(i))))
       .filter(g => !s || g.list.some(i => (i.title + ' ' + i.title_id + ' ' + i.file).toLowerCase().includes(s)));
-    out.replaceChildren(gs.length ? el('div', { class: 'games' }, gs.map(g => el('button', { class: 'game', onclick: () => open(g) }, cover(g),
+    out.replaceChildren(gs.length ? el('div', { class: 'games' }, gs.slice(0, shown).map(g => el('button', { class: 'game', onclick: () => open(g) }, cover(g),
       el('div', { class: 't' }, el('b', {}, g.main.title), el('div', { class: 'small dim' }, g.main.platform && el('span', { class: 'badge' }, g.main.platform), g.main.homebrew && el('span', { class: 'badge h' }, g.main.kind === 'payload' ? 'Payload' : 'Homebrew'), size(g.list.reduce((a, i) => a + i.size, 0))),
         g.list.some(i => i.warning) && el('div', { class: 'small warn' }, warnings[g.list.find(i => i.warning).warning])))))
-      : el('p', { class: 'empty' }, d.items.length ? 'Nothing matches.' : me.admin ? 'No packages yet. Add a folder with .pkg files under Admin.' : 'No packages yet.'));
+      : el('p', { class: 'empty' }, d.items.length ? 'Nothing matches.' : me.admin ? 'Nothing here yet. Add a folder under Admin.' : 'Nothing here yet.'));
+    if (gs.length > shown) out.append(el('p', {}, el('button', { onclick: () => { shown += 240; draw(); } }, 'Show more (' + (gs.length - shown) + ' left)')));
   };
   const open = g => {
     const pic = g.main.has_pic ? g.main : g.list.find(i => i.has_pic);
     detail.replaceChildren(el('section', { class: 'panel' }, el('div', { class: 'hero' + (pic ? ' pic' : '') }, pic && el('img', { class: 'back', alt: '', src: 'api/pic/' + pic.id, onerror: ev => { ev.target.parentNode.classList.remove('pic'); ev.target.remove(); } }),
-      el('div', { class: 'grow' }, el('h2', {}, g.main.title), el('div', { class: 'small' }, [g.main.platform, g.main.homebrew && 'Homebrew', g.main.kind !== 'app' && g.main.title_id].filter(Boolean).join(' · '))), el('button', { onclick: () => detail.replaceChildren() }, 'Close')),
+      el('div', { class: 'grow' }, el('h2', {}, g.main.title), el('div', { class: 'small' }, [g.main.platform, g.main.homebrew && 'Homebrew', g.main.kind !== 'app' && g.main.kind !== 'rom' && g.main.title_id, g.main.year].filter(Boolean).join(' · '))), el('button', { onclick: () => detail.replaceChildren() }, 'Close')),
+      aboutBox(g.main, () => go('library')),
       el('div', { class: 'list' }, g.list.map(i => el('div', {}, el('div', { class: 'grow' }, el('span', { class: 'badge' }, kinds[i.kind]), (i.kind === 'dlc' ? i.title + ' ' : '') + (i.version || ''),
         el('div', { class: 'small dim' }, i.file)), i.warning && el('span', { class: 'small warn' }, warnings[i.warning]), el('span', { class: 'dim' }, size(i.size))))),
-      el('p', { class: 'small dim' }, ({ payload: 'To run it, open', app: 'To copy it to /data/homebrew, open' }[g.main.kind] || 'To install, open') + ' the Delos PS page of your console.')));
+      el('p', { class: 'small dim' }, ({ payload: 'To run it, open', app: 'To copy it to /data/homebrew, open', rom: 'To download it and choose the folder, open' }[g.main.kind] || 'To install, open') + ' the Delos PS page of your console.')));
     detail.scrollIntoView({ block: 'start' });
   };
-  [q, plat, sort, lib].forEach(x => x.addEventListener('input', draw));
-  box.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' })), plat, d.items.some(i => i.homebrew) && sort, d.libraries.length > 1 && lib), el('div', { style: 'margin-top:14px' }, detail), out);
+  [q, plat, sort, lib].forEach(x => x.addEventListener('input', () => { shown = 120; draw(); }));
+  box.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' })), plat, d.items.some(i => sortOf(i) !== 'g') && sort, d.libraries.length > 1 && lib), el('div', { style: 'margin-top:14px' }, detail), out);
   draw();
+}
+
+// Story, year and the rest, and for admins a way to correct a wrong match.
+function aboutBox(it, again) {
+  const box = el('div');
+  if (it.kind !== 'rom' && (it.kind !== 'game' || it.homebrew)) return box;
+  const load = async () => {
+    const m = await api('api/meta/' + it.id);
+    const facts = [m.year, m.maker, (m.genres || []).join(', '), m.score && m.score + '/100'].filter(Boolean).join(' · ');
+    const fix = el('div');
+    const choose = async () => {
+      const q = el('input', { type: 'search', value: m.name || it.title, 'aria-label': 'Name on IGDB' }), res = el('div', { style: 'margin-top:10px' });
+      const use = b => act(async () => { await api('api/admin/meta/' + it.id, b); again(); });
+      fix.replaceChildren(el('form', { class: 'row', onsubmit: act(async () => {
+        const r = await api('api/admin/meta/search?id=' + it.id + '&q=' + encodeURIComponent(q.value));
+        res.replaceChildren(r.games.length ? el('div', { class: 'list' }, r.games.map(g => el('div', {}, el('div', { class: 'grow' }, g.name + (g.year ? ' (' + g.year + ')' : '')), el('button', { type: 'button', onclick: use({ igdb: g.igdb }) }, 'Use')))) : el('p', { class: 'dim' }, 'IGDB has nothing by that name.'));
+      }) }, el('div', { class: 'grow' }, q), el('button', { type: 'submit' }, 'Search IGDB'), el('button', { type: 'button', onclick: use({ auto: true }) }, 'Look again by itself'), el('button', { type: 'button', onclick: use({ igdb: 0 }) }, 'None of them')), res);
+      q.focus();
+    };
+    box.replaceChildren(...[facts && el('p', { class: 'dim', style: 'margin:0 0 8px' }, facts), m.summary && el('p', { style: 'margin:0 0 8px;max-width:75ch;white-space:pre-line' }, m.summary),
+      m.url && el('p', { class: 'small', style: 'margin:0 0 8px' }, el('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer' }, 'From IGDB')),
+      me.admin && m.can && el('p', { style: 'margin:0' }, el('button', { onclick: choose }, m.igdb ? 'Wrong game?' : 'Find it on IGDB')), fix].filter(Boolean));
+  };
+  load().catch(() => {});
+  return box;
 }
 
 async function consolesPage(box) {
@@ -163,8 +193,8 @@ async function accountPage(box) {
 }
 
 async function adminPage(box) {
-  const parts = await Promise.all([api('api/admin/overview'), api('api/admin/libraries'), api('api/admin/users'), api('api/admin/settings'), api('api/admin/tls')]);
-  const [o, L, U, S, T] = parts, again = () => go('admin');
+  const parts = await Promise.all([api('api/admin/overview'), api('api/admin/libraries'), api('api/admin/users'), api('api/admin/settings'), api('api/admin/tls'), api('api/admin/meta')]);
+  const [o, L, U, S, T, M] = parts, again = () => go('admin');
   const card = (k, v, s) => el('div', { class: 'card' }, el('span', { class: 'small dim' }, k), el('b', {}, v), s && el('span', { class: 'small dim' }, s));
   box.append(el('div', { class: 'cards' }, card('Items', o.packages, size(o.bytes)), card('Consoles', o.consoles), card('Users', o.users), ...o.disks.map(d => card('Free, ' + d.name, size(d.free), 'of ' + size(d.total))), card('Version', o.version, 'up since ' + when(o.started))));
 
@@ -173,12 +203,12 @@ async function adminPage(box) {
     el('button', { onclick: act(async () => { await api('api/admin/update/check', {}); again(); }) }, 'Check now'), up.available && el('button', { class: 'primary', onclick: act(async () => { await api('api/admin/update/install', {}); }, 'Installing. The server restarts by itself.') }, 'Install'),
     el('button', { onclick: act(async () => { if (confirm('Restart the server? Installs running now resume by themselves only on the proxy route.')) await api('api/admin/restart', {}); }) }, 'Restart'))));
 
-  const lh = el('select', {}, el('option', { value: '' }, 'Games'), el('option', { value: 'h' }, 'Homebrew'));
+  const lh = el('select', {}, el('option', { value: '' }, 'Games'), el('option', { value: 'homebrew' }, 'Homebrew'), el('option', { value: 'roms' }, 'ROMs'));
   const ln = el('input', { required: true, placeholder: 'Games' }), lp = el('input', { required: true, placeholder: '/home/you/torrents/rtorrent' });
-  box.append(el('section', {}, el('h2', {}, 'Libraries'), L.libraries.length ? el('div', { class: 'list' }, L.libraries.map(l => el('div', {}, el('div', { class: 'grow' }, l.name + ' ', l.homebrew && el('span', { class: 'badge h' }, 'Homebrew'), el('div', { class: 'small dim' }, l.path)),
-    el('button', { onclick: act(async () => { if (!l.homebrew && !confirm('Mark ' + l.name + ' as homebrew? Payloads and app folders in it can then be run on every console that sees this library.')) return; await api('api/admin/libraries/' + l.id, { homebrew: !l.homebrew }); again(); }) }, l.homebrew ? 'Make it games' : 'Make it homebrew'),
+  box.append(el('section', {}, el('h2', {}, 'Libraries'), L.libraries.length ? el('div', { class: 'list' }, L.libraries.map(l => el('div', {}, el('div', { class: 'grow' }, l.name, el('div', { class: 'small dim' }, l.path)),
+    el('select', { 'aria-label': 'What ' + l.name + ' holds', onchange: act(async ev => { const t = ev.target.value; if (t === 'homebrew' && !confirm('Mark ' + l.name + ' as homebrew? Payloads and app folders in it can then be run on every console that sees this library.')) { again(); return; } await api('api/admin/libraries/' + l.id, { type: t }); again(); }) }, [['', 'Games'], ['homebrew', 'Homebrew'], ['roms', 'ROMs']].map(([v, t]) => el('option', { value: v, selected: v === l.type }, t))),
     el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Take ' + l.name + ' off the list? The files stay.')) return; await api('api/admin/libraries/' + l.id, undefined, 'DELETE'); again(); }) }, 'Remove')))) : el('p', { class: 'empty' }, 'No folder yet.'),
-    el('form', { class: 'row', style: 'margin-top:12px', onsubmit: act(async () => { await api('api/admin/libraries', { name: ln.value, path: lp.value, homebrew: lh.value === 'h' }); again(); }) }, el('label', { class: 'f' }, 'Name', ln), el('label', { class: 'f' }, 'Holds', lh), el('label', { class: 'f grow' }, 'Folder on the server', lp), el('button', { type: 'submit', class: 'primary' }, 'Add'),
+    el('form', { class: 'row', style: 'margin-top:12px', onsubmit: act(async () => { await api('api/admin/libraries', { name: ln.value, path: lp.value, type: lh.value }); again(); }) }, el('label', { class: 'f' }, 'Name', ln), el('label', { class: 'f' }, 'Holds', lh), el('label', { class: 'f grow' }, 'Folder on the server', lp), el('button', { type: 'submit', class: 'primary' }, 'Add'),
       el('button', { type: 'button', onclick: act(async () => { await api('api/admin/rescan', {}); again(); }) }, 'Scan again')),
     L.skipped.length > 0 && el('details', { style: 'margin-top:12px' }, el('summary', {}, L.skipped.length + ' files could not be read'), el('div', { class: 'small dim' }, L.skipped.map(s => el('div', {}, s.file + ': ' + s.reason))))));
 
@@ -206,6 +236,12 @@ async function adminPage(box) {
     await api('api/admin/settings', v);
   }, 'Saved.') }, el('div', { class: 'row' }, num('rescanMins', 'Scan every (minutes, 0 = by hand)'), num('linkHours', 'Install links last (hours)'), num('logKeepDays', 'Keep logs (days)'), el('label', { class: 'f grow' }, 'rtorrent address', rt)),
     el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('backgrounds', 'Show the packages\' large background pictures'), chk('logRequests', 'Log each download request a console makes')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
+
+  const gi = el('input', { value: S.igdbId, autocomplete: 'off', spellcheck: false }), gs = el('input', { type: 'password', autocomplete: 'off', placeholder: S.igdbSet ? 'saved' : '' }), ra = el('input', { type: 'checkbox', checked: S.romArt });
+  box.append(el('section', {}, el('h2', {}, 'Game information'), el('p', { class: 'dim' }, 'Story, year, genres, score and pictures come from IGDB, with a free key: at dev.twitch.tv/console, register an application (any name, OAuth redirect http://localhost, type Confidential) and copy its Client ID and a new secret here. What is found is kept on this server.'),
+    el('form', { onsubmit: act(async () => { await api('api/admin/settings', { igdbId: gi.value, igdbSecret: gs.value, romArt: ra.checked }); again(); }, 'Saved. Looking games up in the background.') }, el('div', { class: 'row' }, el('label', { class: 'f grow' }, 'Client ID', gi), el('label', { class: 'f grow' }, 'Client secret', gs)),
+      el('p', {}, el('label', { class: 'c' }, ra, 'Box art for ROMs from libretro-thumbnails on GitHub (no key; sends the game\'s file name)')), el('button', { type: 'submit', class: 'primary' }, 'Save')),
+    el('p', { class: M.error ? 'bad' : 'dim small' }, M.found + ' games found' + (M.left ? ', ' + M.left + ' still to look up' : '') + (M.error ? '. Last problem: ' + M.error : '.'))));
 
   const ac = T.acme || {}, dom = el('input', { value: (ac.domains || []).join(', '), placeholder: 'ps.example.com' }), em = el('input', { type: 'email', value: ac.email || '' }), tok = el('input', { type: 'password', autocomplete: 'off', placeholder: ac.hasToken ? 'saved' : 'Cloudflare API token' });
   box.append(el('section', {}, el('h2', {}, 'HTTPS'), el('p', { class: 'dim' }, { off: 'HTTPS is off.', custom: 'Using your own certificate files, valid until ' + (T.expires || '').slice(0, 10) + '.', builtin: 'http and https answer on the same port. Without a Let\'s Encrypt certificate, browsers warn and consoles can\'t check who they talk to.' }[T.mode]),

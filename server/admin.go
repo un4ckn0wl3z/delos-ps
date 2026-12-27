@@ -26,7 +26,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/restart", s.adminOnly(s.handleRestart))
 
 	mux.HandleFunc("POST /api/admin/rescan", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
-		s.libs.Scan()
+		s.scan()
 		writeJSON(w, 200, ok)
 	}))
 	mux.HandleFunc("GET /api/admin/libraries", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
@@ -35,33 +35,32 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /api/admin/libraries", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Name, Path string
-			Homebrew   bool
+			Name, Path, Type string
 		}
 		if !decodeJSON(w, r, &b) {
 			return
 		}
-		_, err := s.libs.Add(b.Name, b.Path, b.Homebrew)
+		_, err := s.libs.Add(b.Name, b.Path, b.Type)
 		if err == nil {
-			s.libs.Scan()
+			s.scan()
 		}
 		done(w, err)
 	}))
 	mux.HandleFunc("POST /api/admin/libraries/{id}", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Homebrew bool }
+		var b struct{ Type string }
 		if !decodeJSON(w, r, &b) {
 			return
 		}
-		err := s.libs.SetHomebrew(r.PathValue("id"), b.Homebrew)
+		err := s.libs.SetType(r.PathValue("id"), b.Type)
 		if err == nil {
-			s.libs.Scan()
+			s.scan()
 		}
 		done(w, err)
 	}))
 	mux.HandleFunc("DELETE /api/admin/libraries/{id}", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		err := s.libs.Remove(r.PathValue("id"))
 		if err == nil {
-			s.libs.Scan()
+			s.scan()
 		}
 		done(w, err)
 	}))

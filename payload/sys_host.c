@@ -11,7 +11,9 @@
 #include <unistd.h>
 
 const char *const SYS_DATA_DIR = "/tmp/delos-ps-host";
-const char *const SYS_HOMEBREW_DIR = "/tmp/delos-ps-host/homebrew";
+const char *const SYS_HOMEBREW_DIR = "/tmp/delos-ps-data/homebrew";
+const char *const SYS_DRIVES[] = { "/tmp/delos-ps-data", "/tmp/delos-ps-usb", NULL };
+int sys_drive_there(const char *path) { (void)path; return 1; }
 
 int sys_elf_port(void) { return getenv("ELF_PORT") ? atoi(getenv("ELF_PORT")) : 9021; }
 long long sys_free_bytes(const char *path) {
