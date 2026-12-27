@@ -101,7 +101,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t delos-ps:test --build-arg VERSION=$(cat VERSION) . && python3 tests/docker.py delos-ps:test
+      - run: docker build -t delos-ps:test --build-arg VERSION=$(cat VERSION) . && sudo python3 tests/docker.py delos-ps:test
   release:
     needs: [build, windows, image]
     if: needs.build.outputs.release == 'true'
