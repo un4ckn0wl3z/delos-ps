@@ -77,26 +77,11 @@ jobs:
           export DELOSPS_VERSION=$(cat VERSION); mkdir app
           (cd pc && cargo build --release --locked && python licenses.py > ../app/THIRD_PARTY-windows-app.txt)
           cp pc/target/release/delos-ps-pc.exe app/delos-ps-app-windows-x64.exe
-      - name: Does it start?
-        shell: pwsh
-        run: |
-          $env:DELOSPS_PC_DATA = "$env:RUNNER_TEMP\data"
-          $p = Start-Process app\delos-ps-app-windows-x64.exe -PassThru
-          Start-Sleep 20
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $i.Save("$pwd\window.png")
-          $p.Refresh()
-          if ($p.HasExited) { throw "it stopped: $($p.ExitCode)" }
-          if ($p.MainWindowTitle -ne "Delos PS") { throw "no window: '$($p.MainWindowTitle)'" }
-          Stop-Process $p
+      - name: Does it start and answer?
+        shell: bash
+        run: pip install -q websocket-client && python tests/window.py app/delos-ps-app-windows-x64.exe
       - uses: actions/upload-artifact@v5
         with: { name: app, path: app }
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with: { name: window, path: window.png }
   image:
     runs-on: ubuntu-24.04
     steps:
