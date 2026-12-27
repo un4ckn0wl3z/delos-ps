@@ -23,7 +23,7 @@ def sfo(d):
     ko = 20 + len(idx)
     return b"\0PSF" + struct.pack("<IIII", 0x101, ko, ko + len(keys), len(d)) + idx + keys + data
 
-PNG = b"\x89PNG\r\n\x1a\n" + os.urandom(500)
+PNG, PIC0, PIC1 = (b"\x89PNG\r\n\x1a\n" + os.urandom(n) for n in (500, 700, 900))
 def cnt(cid, ctype, flags, entries, total=0):
     h = bytearray(0x2000); h[:4] = b"\x7fCNT"
     struct.pack_into(">I", h, 0x10, len(entries)); struct.pack_into(">I", h, 0x18, 0x1000)
@@ -36,7 +36,7 @@ def cnt(cid, ctype, flags, entries, total=0):
 games = f"{W}/games"; os.makedirs(games + "/sub")
 pad = os.urandom(24_000_000)
 def ps4(name, cid, title, cat, ver, ctype=0x1a, flags=0, cut=0):
-    e = [(0x1000, sfo({"TITLE": title, "TITLE_ID": cid[7:16], "CATEGORY": cat, "APP_VER": ver, "CONTENT_ID": cid})), (0x1200, PNG)]
+    e = [(0x1000, sfo({"TITLE": title, "TITLE_ID": cid[7:16], "CATEGORY": cat, "APP_VER": ver, "CONTENT_ID": cid})), (0x1006, PIC1), (0x1200, PNG), (0x1220, PIC0)]
     size = len(cnt(cid, ctype, flags, e)) + len(pad)
     b = cnt(cid, ctype, flags, e, size) + pad
     open(f"{games}/{name}", "wb").write(b[:len(b) - cut])
@@ -44,7 +44,7 @@ ps4("game.pkg", "UP0000-CUSA00001_00-TESTGAME00000000", 'Test <b>Game</b> "One"'
 ps4("sub/patch.PKG", "UP0000-CUSA00001_00-TESTGAME00000000", 'Test Game', "gp", "01.05", flags=0x60000000)
 ps4("cut.pkg", "UP0000-CUSA00002_00-TESTGAME00000000", 'Cut Game', "gd", "01.00", cut=1000)
 j = json.dumps({"titleId": "PPSA00003", "contentVersion": "01.000.000", "localizedParameters": {"defaultLanguage": "ja-JP", "ja-JP": {"titleName": "ゲーム"}, "en-US": {"titleName": "Five Game"}}}).encode()
-c = cnt("UP0000-PPSA00003_00-TESTGAME00000000", 0x20, 0, [(0x2000, j), (0x1200, PNG)])
+c = cnt("UP0000-PPSA00003_00-TESTGAME00000000", 0x20, 0, [(0x1006, PIC1), (0x2000, j), (0x1200, PNG), (0x1220, PIC0)])
 f = bytearray(0x10000); f[:4] = b"\x7fFIH"; struct.pack_into("<Q", f, 0x58, 0x10000 + len(pad))
 open(f"{games}/five.pkg", "wb").write(bytes(f) + pad + c)
 open(f"{games}/junk.pkg", "wb").write(b"\0" * 5000)
@@ -145,6 +145,9 @@ try:
     check("half files are flagged", it["cut.pkg"].get("warning") == "incomplete" and it["sparse.pkg"].get("warning") == "sparse")
     check("junk is skipped, with a reason", S("/api/admin/libraries")[1]["skipped"][0]["file"] == "junk.pkg")
     check("cover", req(web, f"http://127.0.0.1:{SP}/api/icon/{p5['id']}")[1] == PNG)
+    pic = lambda i, op=web: req(op, f"http://127.0.0.1:{SP}/api/pic/{i['id']}")
+    check("backgrounds: PS4 pic1, PS5 pic0, or none", pic(g)[1] == PIC1 and pic(p5)[1] == PIC0 and pic(it["sparse.pkg"])[0] == 404 and g["has_pic"] and not it["sparse.pkg"]["has_pic"])
+    S("/api/admin/settings", {"backgrounds": False}); check("backgrounds can be switched off", not any(i["has_pic"] for i in S("/api/library")[1]["items"])); S("/api/admin/settings", {"backgrounds": True})
     check("https on the same port", urllib.request.urlopen(f"https://localhost:{SP}/", context=ssl.create_default_context(cafile=f"{W}/ca.pem")).status == 200)
 
     # ---- pairing ---
@@ -202,7 +205,7 @@ try:
     S("/api/admin/users", {"name": "kid", "password": "kidkid1"}); S("/api/admin/users/kid", {"libraries": []})
     k = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     S("/api/login", {"username": "kid", "password": "kidkid1"}, op=k)
-    check("a user without libraries sees nothing", S("/api/library", op=k)[1]["items"] == [] and req(k, f"http://127.0.0.1:{SP}/api/icon/{g['id']}")[0] == 404)
+    check("a user without libraries sees nothing", S("/api/library", op=k)[1]["items"] == [] and req(k, f"http://127.0.0.1:{SP}/api/icon/{g['id']}")[0] == 404 and pic(g, k)[0] == 404)
     check("a user is no admin", S("/api/admin/settings", {"linkHours": 1}, op=k)[0] == 403 and S("/api/torrents", op=k)[0] == 403)
     check("settings are checked", S("/api/admin/settings", {"linkHours": 0})[0] == 400 and S("/api/admin/settings", {"linkHours": 5})[1]["rescanMins"] == 10)
     check("no rtorrent is said plainly", S("/api/torrents")[1]["error"] != "")
@@ -223,6 +226,26 @@ try:
     P("/api/quit", ""); ps2.wait(timeout=10); start_ps(); time.sleep(1)
     c, b = P("/api/library"); check("an unknown authority is refused", c == 502 and "not trusted" in b, b)
     P("/api/config", "tls_verify=0"); check("unless checking is off", P("/api/library")[0] == 401)
+
+    # ---- by IP address, with the certificate the server makes itself ---
+    own = [f"{W}/server", "-root", games, "-pass", "secret123", "-listen", f":{SP + 1}", "-data"]
+    def own_server(d):
+        p = subprocess.Popen(own + [f"{W}/{d}"], env=env, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL); procs.append(p); time.sleep(2); return p
+    o = own_server("own1"); ip = f"127.0.0.1:{SP + 1}"
+    P("/api/config", f"server=https://{ip}&tls_verify=1"); c, b = P("/api/pair/start", "name=PS5")
+    check("https by IP: a home-made certificate is refused at first", c == 502 and "turn off" in b, b)
+    P("/api/config", "tls_verify=0"); c, code = P("/api/pair/start", "name=PS5"); check("https by IP: pairs with the check off", c == 200, code)
+    j2 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    def own_api(p, b=None): return req(j2, f"http://{ip}{p}", None if b is None else json.dumps(b))
+    own_api("/api/login", {"username": "admin", "password": "secret123"}); own_api("/api/devices", {"code": code}); P("/api/pair/poll", "")
+    c, b, got = install("proxy", next(i for i in json.loads(P("/api/library")[1])["items"] if i["file"] == "game.pkg"))
+    check("https by IP: installs through the proxy", got and got[2] == want, (c, b, got))
+    before = ssl.get_server_certificate(("127.0.0.1", SP + 1))
+    req(j2, f"http://{ip}/api/admin/overview", headers={"Host": "203.0.113.9:26490"})
+    check("https by IP: a new address gets a new certificate, consoles stay", ssl.get_server_certificate(("127.0.0.1", SP + 1)) != before and P("/api/library")[0] == 200)
+    o.kill(); o.wait(); o = own_server("own1"); check("https by IP: same after a restart", P("/api/library")[0] == 200)
+    o.kill(); o.wait(); o = own_server("own2"); c, b = P("/api/library"); check("https by IP: another server is noticed", c == 502 and "when you paired" in b, b)
+    P("/api/config", f"server=http://{ip}"); check("http by IP", P("/api/pair/start", "name=PS5")[0] == 200)
     log = open(f"{W}/ps.log").read() + open(f"{W}/server.log").read()
     check("no keys or links in the logs", key not in log and tok.split("/")[2] not in log)
     check("no memory errors", "Sanitizer" not in log and "runtime error" not in log)

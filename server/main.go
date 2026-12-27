@@ -192,7 +192,10 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/library", s.auth(s.handleLibrary))
 	mux.HandleFunc("GET /api/icon/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		s.icon(w, r, userOf(r), r.PathValue("id"))
+		s.picture(w, r, func(it *Item) (int64, int64) { return it.iconOff, it.iconSize })
+	}))
+	mux.HandleFunc("GET /api/pic/{id}", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		s.picture(w, r, func(it *Item) (int64, int64) { return it.picOff, it.picSize })
 	}))
 	// Admins in a browser see everyone's; consoles and users their own.
 	whose := func(r *http.Request) string {
@@ -236,12 +239,14 @@ func (s *Server) item(user, id string) *Item {
 func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	items, _, at := s.libs.Snapshot()
 	coming := s.torrents.incomplete()
+	pics := s.settings.Get().Backgrounds
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
 		if !s.users.Sees(userOf(r), it.Library) {
 			continue
 		}
 		c := *it
+		c.HasPic = c.HasPic && pics
 		for _, p := range coming {
 			if under(p, c.path) {
 				c.Warning = "downloading"
@@ -258,9 +263,15 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"version": version, "items": out, "libraries": libs, "scanned": at.Unix()})
 }
 
-func (s *Server) icon(w http.ResponseWriter, r *http.Request, user, id string) {
-	it := s.item(user, id)
-	if it == nil || !it.HasIcon {
+// picture sends one straight out of the package: nothing is unpacked, resized or stored.
+func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Item) (off, size int64)) {
+	it := s.item(userOf(r), r.PathValue("id"))
+	if it == nil {
+		http.NotFound(w, r)
+		return
+	}
+	off, size := where(it)
+	if size == 0 {
 		http.NotFound(w, r)
 		return
 	}
@@ -272,7 +283,7 @@ func (s *Server) icon(w http.ResponseWriter, r *http.Request, user, id string) {
 	defer f.Close()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	http.ServeContent(w, r, "", time.Unix(it.Modified, 0), io.NewSectionReader(f, it.iconOff, it.iconSize))
+	http.ServeContent(w, r, "", time.Unix(it.Modified, 0), io.NewSectionReader(f, off, size))
 }
 
 var (

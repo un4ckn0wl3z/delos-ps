@@ -29,6 +29,7 @@ type Item struct {
 	Size     int64  `json:"size"`
 	Modified int64  `json:"modified"`
 	HasIcon  bool   `json:"has_icon"`
+	HasPic   bool   `json:"has_pic"`           // a large background picture
 	Warning  string `json:"warning,omitempty"` // "incomplete" | "sparse" | "downloading"
 	PkgInfo
 
@@ -173,7 +174,7 @@ func (l *Libraries) Scan() {
 				return skip(err)
 			}
 			it := &Item{ID: id, Library: lib.ID, File: rel, Size: st.Size(), Modified: st.ModTime().Unix(),
-				HasIcon: info.iconSize > 0, PkgInfo: *info, path: p}
+				HasIcon: info.iconSize > 0, HasPic: info.picSize > 0, PkgInfo: *info, path: p}
 			if it.Title == "" {
 				it.Title = strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
 			}

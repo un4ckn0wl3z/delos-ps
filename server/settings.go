@@ -17,6 +17,7 @@ type ServerSettings struct {
 	LinkHours   int    `json:"linkHours"`   // how long an install link works
 	LogRequests bool   `json:"logRequests"` // a line per download request
 	LogKeepDays int    `json:"logKeepDays"`
+	Backgrounds bool   `json:"backgrounds"` // large pictures from the packages on a game's panel
 }
 
 type SettingsStore struct {
@@ -27,7 +28,7 @@ type SettingsStore struct {
 
 func NewSettingsStore(dir string) *SettingsStore {
 	st := &SettingsStore{file: filepath.Join(dir, "settings.json"),
-		v: ServerSettings{AutoUpdate: true, RescanMins: 10, LinkHours: 24, LogRequests: true, LogKeepDays: 14}}
+		v: ServerSettings{AutoUpdate: true, RescanMins: 10, LinkHours: 24, LogRequests: true, LogKeepDays: 14, Backgrounds: true}}
 	readJSONFile(st.file, &st.v)
 	return st
 }

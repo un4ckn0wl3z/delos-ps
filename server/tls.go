@@ -307,6 +307,7 @@ func (m *TLSManager) load() error {
 	m.mu.Unlock()
 	c, err := tls.LoadX509KeyPair(filepath.Join(m.dir, "server.crt"), filepath.Join(m.dir, "server.key"))
 	if err == nil {
+		c.Certificate = c.Certificate[:1] // see issue
 		leaf, _ := x509.ParseCertificate(c.Certificate[0])
 		if leaf != nil && time.Until(leaf.NotAfter) > 30*24*time.Hour && sameNames(certNames(leaf), m.wanted()) {
 			m.mu.Lock()
@@ -386,9 +387,17 @@ func (m *TLSManager) issue(newCA bool) error {
 	if err != nil {
 		return err
 	}
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return err
+	// The key stays the same for good: consoles paired by IP address remember it.
+	var k *ecdsa.PrivateKey
+	if b, err := os.ReadFile(filepath.Join(m.dir, "server.key")); err == nil {
+		if p, _ := pem.Decode(b); p != nil {
+			k, _ = x509.ParseECPrivateKey(p.Bytes)
+		}
+	}
+	if k == nil {
+		if k, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+			return err
+		}
 	}
 	tpl := &x509.Certificate{
 		SerialNumber: serial(),
@@ -412,7 +421,9 @@ func (m *TLSManager) issue(newCA bool) error {
 	if err := os.WriteFile(filepath.Join(m.dir, "server.crt"), certPEM, 0o644); err != nil {
 		return err
 	}
-	c := tls.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: k}
+	// Only the server's own certificate is sent: whoever trusts the authority has it already,
+	// and mbedTLS (the payload) gives up on the authority's critical name constraints.
+	c := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
 	m.mu.Lock()
 	m.cert, m.leafExp, m.hosts = &c, tpl.NotAfter, hosts
 	m.mu.Unlock()

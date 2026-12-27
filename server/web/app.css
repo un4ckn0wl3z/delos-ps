@@ -49,3 +49,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;background:#0b0
 .login{max-width:340px;margin:9vh auto;display:grid;gap:12px}
 @media(max-width:600px){.games{grid-template-columns:repeat(2,1fr);gap:11px}main{padding:14px 12px 50px}header{padding:9px 12px}nav{order:9;width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.panel{padding:0;overflow:hidden}.panel>*{margin:16px}
+.panel>.hero{margin:0;padding:16px;display:flex;gap:12px;align-items:flex-start;position:relative;isolation:isolate}
+.hero h2{font-size:20px;margin:0}
+.hero.pic{min-height:clamp(190px,34vw,380px);align-items:flex-end;text-shadow:0 1px 4px #000}
+.hero.pic::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(to top,var(--panel) 2%,#151920b0 32%,#15192000 70%)}
+.hero.pic h2{font-size:26px}.hero.pic button{position:absolute;top:14px;right:14px}
+.back{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 30%;z-index:-2}

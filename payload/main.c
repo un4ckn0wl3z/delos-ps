@@ -351,9 +351,11 @@ static pthread_mutex_t pair_lock = PTHREAD_MUTEX_INITIALIZER;
 static char            pair_secret[96];
 
 /* One small POST to the server without a key. Returns the HTTP status, 0 on failure. */
-static int post_small(const conf_t *c, const char *path, const char *body, char *ans, size_t cap, char *err, size_t errcap) {
+static int post_small(const conf_t *c, const char *path, const char *body, char *ans, size_t cap, char *err, size_t errcap,
+                      char cert[65]) {
     reply_t r;
     client_t *up = client_open("POST", c->server, path, NULL, body, c, &r, err, errcap);
+    memcpy(cert, r.cert, sizeof r.cert);
     if (!up) return 0;
     size_t n = 0;
     int k = 0;
@@ -367,11 +369,12 @@ static int post_small(const conf_t *c, const char *path, const char *body, char 
 static void pair_start(req_t *q) {
     conf_t c;
     conf_get(&c);
-    char ans[512], err[256] = "", name[48], body[96];
+    c.pin[0] = 0; /* pairing is when a server nobody vouches for is taken as the right one */
+    char ans[512] = "", err[256] = "", name[48], body[96], cert[65];
     if (form(q->body, "name", name, sizeof name) != 1 || !only(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_")) strcpy(name, "PS5");
     for (char *p = name; *p; p++) if (*p == ' ') *p = '+';
     snprintf(body, sizeof body, "name=%s", name);
-    int st = post_small(&c, "/api/pair/start", body, ans, sizeof ans, err, sizeof err);
+    int st = post_small(&c, "/api/pair/start", body, ans, sizeof ans, err, sizeof err, cert);
     char *code = strchr(ans, '\n');
     if (st == 200 && code) {
         *code++ = 0;
@@ -380,6 +383,8 @@ static void pair_start(req_t *q) {
             pthread_mutex_lock(&pair_lock);
             strcpy(pair_secret, ans);
             pthread_mutex_unlock(&pair_lock);
+            if (!c.tls_verify) memcpy(c.pin, cert, sizeof c.pin);
+            conf_set(&c);
             reply_text(q, 200, code);
             return;
         }
@@ -391,7 +396,7 @@ static void pair_start(req_t *q) {
 
 /* 202 while waiting, 200 once the key is here and saved. */
 static void pair_poll(req_t *q) {
-    char body[128], ans[256], err[256] = "";
+    char body[128], ans[256], err[256] = "", cert[65];
     pthread_mutex_lock(&pair_lock);
     int have = *pair_secret != 0;
     snprintf(body, sizeof body, "secret=%s", pair_secret);
@@ -399,7 +404,7 @@ static void pair_poll(req_t *q) {
     if (!have) { reply_text(q, 410, "not pairing"); return; }
     conf_t c;
     conf_get(&c);
-    int st = post_small(&c, "/api/pair/poll", body, ans, sizeof ans, err, sizeof err);
+    int st = post_small(&c, "/api/pair/poll", body, ans, sizeof ans, err, sizeof err, cert);
     if (st == 202) { reply_text(q, 202, "waiting"); return; }
     if (st == 0) { reply_text(q, 502, err); return; }
     pthread_mutex_lock(&pair_lock);

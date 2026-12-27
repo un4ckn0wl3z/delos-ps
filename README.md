@@ -24,6 +24,10 @@ The games shown are made up.
 
 <img src="docs/images/server-library.png" alt="Library page with six game covers" width="100%">
 
+**A game.** Its updates and add-ons are listed with it, wherever the files are. The background comes from the package too.
+
+<img src="docs/images/server-game.png" alt="A game opened, with its background picture, update and add-on" width="100%">
+
 **On the console.** Open the payload's page from a phone, pair it once, then pick a game.
 
 <p align="center">
@@ -87,6 +91,10 @@ A notification on the PS5 shows the page's address.
 3. Type the code on the server's page, under **Consoles**.
 
 <img src="docs/images/server-consoles.png" alt="Consoles page with the pairing code typed in" width="100%">
+
+### Without a domain name
+
+An IP address works. On the payload's page enter `https://<server IP>:26490`, turn off **Check the server's certificate**, then pair. The console remembers the server from then on and refuses another one in its place. `http://` works as well, but then the console's key travels unencrypted. Use the proxy or http way to download: https straight from the server needs a certificate the console trusts.
 
 ## The three ways to download
 

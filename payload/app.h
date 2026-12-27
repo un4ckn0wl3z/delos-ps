@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.1.0"
+#define APP_VERSION "0.1.1"
 #define APP_PORT    9777
 #define URL_CAP     1024
 
@@ -18,6 +18,7 @@ typedef struct {
     char http_server[256]; /* plain http address for the "http" route */
     char key[128];
     char host_ip[64];      /* optional: connect here instead of asking DNS */
+    char pin[65];          /* tls_verify off: the server's public key seen while pairing, sha256 */
     int  tls_verify;
     int  open_browser;
 } conf_t;
@@ -36,6 +37,7 @@ typedef struct {
     char     range[96];          /* Content-Range */
     char     type[96];
     char     modified[64];
+    char     cert[65];           /* sha256 of the server's public key, "" on http */
 } reply_t;
 
 int       client_global_init(void);

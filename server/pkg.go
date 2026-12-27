@@ -1,7 +1,7 @@
 package main
 
 // Reads what a .pkg says about itself. Only the headers and two small entries
-// (param.sfo / param.json and icon0.png) are read, never the game data.
+// (param.sfo / param.json) are read; the pictures are only located, never the game data.
 //
 //	PS4: a "\x7FCNT" container at offset 0 (big-endian).
 //	PS5: a "\x7FFIH" header (little-endian) that points to a "\x7FCNT" container.
@@ -18,12 +18,15 @@ import (
 
 const (
 	entryParamSFO  = 0x1000
+	entryPic1      = 0x1006 // the picture shown while a PS4 game starts
 	entryIcon0     = 0x1200
+	entryPic0      = 0x1220 // the background on the home screen
 	entryParamJSON = 0x2000
 
 	maxEntries   = 4096
 	maxParamSize = 4 << 20
 	maxIconSize  = 16 << 20
+	maxPicSize   = 40 << 20 // a PS5 background is a 4K PNG
 )
 
 // PkgInfo is what the library shows for one file.
@@ -36,6 +39,7 @@ type PkgInfo struct {
 	Version   string `json:"version"`
 
 	iconOff, iconSize int64
+	picOff, picSize   int64
 	wantSize          int64 // size the header records, 0 if unknown
 }
 
@@ -113,6 +117,10 @@ func parsePkg(r io.ReaderAt, size int64) (*PkgInfo, error) {
 	if err != nil {
 		return nil, errors.New("entry table cut short")
 	}
+	wantPic := uint32(entryPic1) // the other one will do when it's missing
+	if info.Platform == "PS5" {
+		wantPic = entryPic0
+	}
 	for i := 0; i < count; i++ {
 		e := tb[i*0x20:]
 		id := binary.BigEndian.Uint32(e)
@@ -123,6 +131,10 @@ func parsePkg(r io.ReaderAt, size int64) (*PkgInfo, error) {
 			continue
 		}
 		switch id {
+		case entryPic0, entryPic1:
+			if n <= maxPicSize && (id == wantPic || info.picSize == 0) {
+				info.picOff, info.picSize = off, n
+			}
 		case entryIcon0:
 			if n <= maxIconSize {
 				info.iconOff, info.iconSize = off, n

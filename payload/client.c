@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <mbedtls/error.h>
+#include <mbedtls/sha256.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 
@@ -235,8 +236,17 @@ client_t *client_open(const char *method, const char *base, const char *path,
                 : v & MBEDTLS_X509_BADCERT_EXPIRED ? "certificate expired (or the console's clock is wrong)"
                 : v & MBEDTLS_X509_BADCERT_FUTURE ? "certificate not valid yet (is the console's clock wrong?)"
                 : v & MBEDTLS_X509_BADCERT_CN_MISMATCH ? "certificate is for another name"
-                : "certificate not trusted";
+                : "certificate not trusted. If the server made it itself, turn off the certificate check and pair";
             snprintf(err, cap, "TLS to %s: %s (-0x%x)", host, why, (unsigned)-rc);
+            client_close(c);
+            return NULL;
+        }
+        const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&c->ssl);
+        unsigned char sum[32];
+        if (crt && mbedtls_sha256(crt->pk_raw.p, crt->pk_raw.len, sum, 0) == 0)
+            for (int i = 0; i < 32; i++) snprintf(r->cert + i * 2, 3, "%02x", sum[i]);
+        if (!conf->tls_verify && *conf->pin && strcmp(conf->pin, r->cert) != 0) {
+            snprintf(err, cap, "this is not the server from when you paired. If you changed the server, pair again");
             client_close(c);
             return NULL;
         }

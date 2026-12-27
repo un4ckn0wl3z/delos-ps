@@ -83,7 +83,7 @@ async function libraryPage(box) {
   const q = el('input', { type: 'search', placeholder: 'Search by name or title ID', 'aria-label': 'Search' });
   const plat = el('select', { 'aria-label': 'Platform' }, ...['PS4 and PS5', 'PS5', 'PS4'].map((t, i) => el('option', { value: i ? t : '' }, t)));
   const lib = el('select', { 'aria-label': 'Library' }, el('option', { value: '' }, 'All libraries'), d.libraries.map(l => el('option', { value: l.id }, l.name)));
-  const out = el('div'), detail = el('div');
+  const out = el('div'), detail = el('div', { style: 'scroll-margin-top:70px' });
   const draw = () => {
     const s = q.value.trim().toLowerCase();
     const gs = group(d.items.filter(i => (!plat.value || i.platform === plat.value) && (!lib.value || i.library === lib.value)))
@@ -94,11 +94,13 @@ async function libraryPage(box) {
       : el('p', { class: 'empty' }, d.items.length ? 'Nothing matches.' : me.admin ? 'No packages yet. Add a folder with .pkg files under Admin.' : 'No packages yet.'));
   };
   const open = g => {
-    detail.replaceChildren(el('section', {}, el('div', { class: 'row' }, el('h2', { class: 'grow' }, g.main.title + ' · ' + g.main.title_id), el('button', { onclick: () => detail.replaceChildren() }, 'Close')),
+    const pic = g.main.has_pic ? g.main : g.list.find(i => i.has_pic);
+    detail.replaceChildren(el('section', { class: 'panel' }, el('div', { class: 'hero' + (pic ? ' pic' : '') }, pic && el('img', { class: 'back', alt: '', src: 'api/pic/' + pic.id, onerror: ev => { ev.target.parentNode.classList.remove('pic'); ev.target.remove(); } }),
+      el('div', { class: 'grow' }, el('h2', {}, g.main.title), el('div', { class: 'small' }, g.main.platform + ' · ' + g.main.title_id)), el('button', { onclick: () => detail.replaceChildren() }, 'Close')),
       el('div', { class: 'list' }, g.list.map(i => el('div', {}, el('div', { class: 'grow' }, el('span', { class: 'badge' }, kinds[i.kind]), (i.kind === 'dlc' ? i.title + ' ' : '') + (i.version || ''),
         el('div', { class: 'small dim' }, i.file)), i.warning && el('span', { class: 'small warn' }, warnings[i.warning]), el('span', { class: 'dim' }, size(i.size))))),
       el('p', { class: 'small dim' }, 'To install, open the Delos PS page of your console.')));
-    detail.scrollIntoView({ block: 'nearest' });
+    detail.scrollIntoView({ block: 'start' });
   };
   [q, plat, lib].forEach(x => x.addEventListener('input', draw));
   box.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' })), plat, d.libraries.length > 1 && lib), el('div', { style: 'margin-top:14px' }, detail), out);
@@ -199,7 +201,7 @@ async function adminPage(box) {
     const v = {}; for (const i of ev.target.querySelectorAll('[data-k]')) v[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value;
     await api('api/admin/settings', v);
   }, 'Saved.') }, el('div', { class: 'row' }, num('rescanMins', 'Scan every (minutes, 0 = by hand)'), num('linkHours', 'Install links last (hours)'), num('logKeepDays', 'Keep logs (days)'), el('label', { class: 'f grow' }, 'rtorrent address', rt)),
-    el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('logRequests', 'Log each download request a console makes')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
+    el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('backgrounds', 'Show the packages\' large background pictures'), chk('logRequests', 'Log each download request a console makes')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
 
   const ac = T.acme || {}, dom = el('input', { value: (ac.domains || []).join(', '), placeholder: 'ps.example.com' }), em = el('input', { type: 'email', value: ac.email || '' }), tok = el('input', { type: 'password', autocomplete: 'off', placeholder: ac.hasToken ? 'saved' : 'Cloudflare API token' });
   box.append(el('section', {}, el('h2', {}, 'HTTPS'), el('p', { class: 'dim' }, { off: 'HTTPS is off.', custom: 'Using your own certificate files, valid until ' + (T.expires || '').slice(0, 10) + '.', builtin: 'http and https answer on the same port. Without a Let\'s Encrypt certificate, browsers warn and consoles can\'t check who they talk to.' }[T.mode]),
