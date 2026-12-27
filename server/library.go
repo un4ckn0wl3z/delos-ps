@@ -34,7 +34,7 @@ type Item struct {
 	HasIcon  bool   `json:"has_icon"`
 	Year     int    `json:"year,omitempty"`
 	HasPic   bool   `json:"has_pic"`            // a large background picture
-	Warning  string `json:"warning,omitempty"`  // "incomplete" | "sparse" | "downloading"
+	Warning  string `json:"warning,omitempty"`  // "incomplete" | "sparse" | "downloading" | "broken"
 	Homebrew bool   `json:"homebrew,omitempty"` // filled in when listing
 	PkgInfo
 
@@ -189,6 +189,9 @@ func (l *Libraries) Scan() {
 			if err != nil {
 				log.Printf("scan: %v", err)
 				return nil // keep going with the rest
+			}
+			if d.IsDir() && strings.HasPrefix(d.Name(), ".delos-") { // the bin, an archive being unpacked
+				return filepath.SkipDir
 			}
 			ext := strings.ToLower(filepath.Ext(p))
 			app := lib.Type == "homebrew" && d.IsDir() && p != lib.Path && isAppFolder(p)

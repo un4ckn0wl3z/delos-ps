@@ -13,6 +13,9 @@
 const char *const SYS_DATA_DIR = "/tmp/delos-ps-host";
 const char *const SYS_HOMEBREW_DIR = "/tmp/delos-ps-data/homebrew";
 const char *const SYS_DRIVES[] = { "/tmp/delos-ps-data", "/tmp/delos-ps-usb", NULL };
+const char *const SYS_APP_DIRS[] = { "/tmp/delos-ps-data/app", NULL };
+const char *const SYS_META_DIRS[] = { "/tmp/delos-ps-data/appmeta", NULL };
+const char *const SYS_GAMES_DIR = "/tmp";
 int sys_drive_there(const char *path) { (void)path; return 1; }
 
 int sys_elf_port(void) { return getenv("ELF_PORT") ? atoi(getenv("ELF_PORT")) : 9021; }
@@ -26,7 +29,6 @@ void sys_notify(const char *t) { app_log("notify: %s", t); }
 void sys_open_browser(const char *u) { app_log("browser: %s", u); }
 int  sys_lan_ip(char *o, size_t n) { snprintf(o, n, "127.0.0.1"); return 0; }
 int  sys_install_init(void) { return 0; }
-int  sys_is_installed(const char *id) { return !strcmp(id, "CUSA00001"); }
 void sys_random(void *p, size_t n) { if (getrandom(p, n, 0) != (ssize_t)n) abort(); }
 
 int sys_install(const char *url, const char *name) {

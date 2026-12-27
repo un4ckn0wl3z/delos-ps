@@ -311,10 +311,9 @@ static int item_id(req_t *q, char id[40]) {
     return -1;
 }
 
-static void install(req_t *q) {
-    char id[40], route[8], err[256] = "";
-    if (item_id(q, id) != 0) return;
-    if (form(q->body, "route", route, sizeof route) != 1) { reply_text(q, 400, "bad request"); return; }
+/* Hands one package to the system. HTTP status; out is what to answer, *rc Sony's code (0 = taken). */
+static int install_item(const char *id, const char *route, char *out, size_t cap, int *rc) {
+    *rc = -1;
     conf_t c;
     conf_get(&c);
     const char *base;
@@ -324,45 +323,118 @@ static void install(req_t *q) {
         base = local;
     } else if (!strcmp(route, "https")) {
         base = c.server;
-        if (strncmp(base, "https://", 8)) { reply_text(q, 400, "the server address is not https"); return; }
+        if (strncmp(base, "https://", 8)) { snprintf(out, cap, "the server address is not https"); return 400; }
     } else if (!strcmp(route, "http")) {
         /* The server answers http and https on the same port. */
         if (!strncmp(c.server, "https://", 8) && !*c.http_server && !strchr(c.server + 8, ':')) {
-            reply_text(q, 400, "set the plain http address first");
-            return;
+            snprintf(out, cap, "set the plain http address first");
+            return 400;
         }
         if (*c.http_server) snprintf(local, sizeof local, "%.255s", c.http_server);
         else if (!strncmp(c.server, "https://", 8)) snprintf(local, sizeof local, "http://%.247s", c.server + 8);
         else snprintf(local, sizeof local, "%.255s", c.server);
         base = local;
     } else {
-        reply_text(q, 400, "unknown route");
-        return;
+        snprintf(out, cap, "unknown route");
+        return 400;
     }
     if (atomic_load(&init_state) != 1) {
-        reply_text(q, 503, atomic_load(&init_state) == 0 ? "the install service is still starting"
-                                                        : "the install service did not start, see the log");
-        return;
+        snprintf(out, cap, "%s", atomic_load(&init_state) == 0 ? "the install service is still starting"
+                                                              : "the install service did not start, see the log");
+        return 503;
     }
     if (pthread_mutex_trylock(&install_lock) != 0) {
-        reply_text(q, 409, "another install is being handed over, try again in a moment");
-        return;
+        snprintf(out, cap, "another install is being handed over, try again in a moment");
+        return 409;
     }
     static link_t l; /* static, like url: the system may read these after the call returns */
     static char   url[URL_CAP + 300];
-    if (get_link(&c, id, route, &l, err, sizeof err) != 0) {
-        app_log("install: %s", err);
-        reply_text(q, 502, err);
+    int status = 200;
+    if (get_link(&c, id, route, &l, out, cap) != 0) {
+        app_log("install: %s", out);
+        status = 502;
     } else {
         snprintf(url, sizeof url, "%s%s", base, l.path);
         app_log("install: %.200s (%s) route=%s", l.title, l.title_id, route);
-        int rc = sys_install(url, l.title);
-        app_log("install: rc=0x%08x", (unsigned)rc);
-        char out[128];
-        snprintf(out, sizeof out, "{\"ok\":%s,\"code\":\"0x%08x\"}", rc == 0 ? "true" : "false", (unsigned)rc);
-        reply(q, 200, "application/json", out, strlen(out));
+        *rc = sys_install(url, l.title);
+        app_log("install: rc=0x%08x", (unsigned)*rc);
+        snprintf(out, cap, "{\"ok\":%s,\"code\":\"0x%08x\"}", *rc == 0 ? "true" : "false", (unsigned)*rc);
     }
     pthread_mutex_unlock(&install_lock);
+    return status;
+}
+
+static void install(req_t *q) {
+    char id[40], route[8], out[256];
+    int rc;
+    if (item_id(q, id) != 0) return;
+    if (form(q->body, "route", route, sizeof route) != 1) { reply_text(q, 400, "bad request"); return; }
+    int status = install_item(id, route, out, sizeof out, &rc);
+    if (status == 200) reply(q, 200, "application/json", out, strlen(out));
+    else reply_text(q, status, out);
+}
+
+/* ---------- orders from the server's page ---------- */
+
+static void form_text(char *out, size_t cap, const char *s) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (; *s && o + 4 < cap; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) out[o++] = (char)ch;
+        else { out[o++] = '%'; out[o++] = hex[ch >> 4]; out[o++] = hex[ch & 15]; }
+    }
+    out[o] = 0;
+}
+
+/* Asks the server in a long poll, telling it what is installed and how much room there is.
+ * The only order there is, is to install a package from that server. */
+static void *remote_main(void *arg) {
+    (void)arg;
+    int told = 0;
+    for (;;) {
+        conf_t c;
+        conf_get(&c);
+        if (!*c.server || !*c.key) { sleep(3); continue; }
+        char h[256], err[256] = "", ans[256];
+        auth_header(&c, h, sizeof h);
+        char *have = titles_text(60);
+        size_t cap = (have ? strlen(have) : 0) + 128;
+        char *body = malloc(cap);
+        reply_t r;
+        client_t *up = NULL;
+        size_t n = 0;
+        int k;
+        if (body) {
+            snprintf(body, cap, "v=" APP_VERSION "&free=%lld&remote=%d&have=%s", sys_free_bytes(SYS_GAMES_DIR), c.remote, have ? have : "");
+            up = client_open("POST", c.server, "/api/console/poll", h, body, &c, &r, err, sizeof err);
+        }
+        free(have);
+        free(body);
+        while (up && n < sizeof ans - 1 && (k = client_read(up, ans + n, sizeof ans - 1 - n)) > 0) n += (size_t)k;
+        client_close(up);
+        ans[n] = 0;
+        if (!up || (r.status != 200 && r.status != 204)) {
+            if (!told) app_log("orders: %s", up ? "the server doesn't take part (an older version, or not paired)" : err);
+            told = 1;
+            sleep(up ? 30 : 10);
+            continue;
+        }
+        told = 0;
+        char order[40], id[40], route[8];
+        if (r.status != 200) continue;
+        if (sscanf(ans, "%39[0-9a-f]\n%39[0-9a-f]\n%7[a-z]", order, id, route) != 3) { sleep(5); continue; }
+        if (!c.remote) continue;
+        app_log("orders: the server's page asks to install %s by %s", id, route);
+        char out[256], text[800], done[1000];
+        int rc = -1, status = install_item(id, route, out, sizeof out, &rc);
+        if (status == 200 && rc != 0) snprintf(out, sizeof out, "the console refused (0x%08x)", (unsigned)rc);
+        if (status == 200 && rc == 0) sys_notify("Delos PS\nAn install was started from the server's page");
+        form_text(text, sizeof text, status == 200 && rc == 0 ? "" : out);
+        snprintf(done, sizeof done, "id=%s&ok=%d&text=%s", order, status == 200 && rc == 0, text);
+        client_close(client_open("POST", c.server, "/api/console/done", h, done, &c, &r, err, sizeof err));
+    }
+    return NULL;
 }
 
 /* Payloads go to the ELF loader, app folders and ROMs are copied. */
@@ -483,15 +555,15 @@ static void state(req_t *q) {
     json_str(ip, sizeof ip, c.host_ip);
     int n = snprintf(out, sizeof out,
                      "{\"version\":\"" APP_VERSION "\",\"server\":\"%s\",\"http_server\":\"%s\",\"host_ip\":\"%s\","
-                     "\"has_key\":%s,\"tls_verify\":%d,\"open_browser\":%d,\"lines\":%d,\"install\":%d,\"install_code\":\"0x%08x\","
+                     "\"has_key\":%s,\"tls_verify\":%d,\"open_browser\":%d,\"lines\":%d,\"remote\":%d,\"free\":%lld,\"install\":%d,\"install_code\":\"0x%08x\","
                      "\"proxying\":%d}",
-                     s, hs, ip, *c.key ? "true" : "false", c.tls_verify, c.open_browser, c.lines, atomic_load(&init_state),
+                     s, hs, ip, *c.key ? "true" : "false", c.tls_verify, c.open_browser, c.lines, c.remote, sys_free_bytes(SYS_GAMES_DIR), atomic_load(&init_state),
                      (unsigned)atomic_load(&init_code), atomic_load(&proxying));
     reply(q, 200, "application/json", out, (size_t)n);
 }
 
 static void save_config(req_t *q) {
-    static const char *const names[] = { "server", "http_server", "key", "host_ip", "tls_verify", "open_browser", "lines" };
+    static const char *const names[] = { "server", "http_server", "key", "host_ip", "tls_verify", "open_browser", "lines", "remote" };
     conf_t c;
     conf_get(&c);
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
@@ -510,20 +582,9 @@ static void save_config(req_t *q) {
 
 /* ?t=CUSA00001,PPSA00002 -> ["CUSA00001"] */
 static void installed(req_t *q) {
-    size_t cap = strlen(q->body) + 8, n = 1;
-    char *t = malloc(cap), *out = malloc(cap * 2);
-    if (!t || !out) goto done;
-    if (form(q->body, "t", t, cap) < 0) *t = 0;
-    out[0] = '[';
-    char *save = NULL;
-    for (char *id = strtok_r(t, ",", &save); id; id = strtok_r(NULL, ",", &save))
-        if (strlen(id) == 9 && only(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") && sys_is_installed(id))
-            n += (size_t)sprintf(out + n, "%s\"%s\"", n > 1 ? "," : "", id);
-    out[n++] = ']';
-    reply(q, 200, "application/json", out, n);
-done:
+    char *t = titles_text(5);
+    reply_text(q, 200, t ? t : "");
     free(t);
-    free(out);
 }
 
 /* ---------- requests ---------- */
@@ -716,6 +777,8 @@ int main(void) {
     pthread_attr_setstacksize(&at, 512 * 1024);
     pthread_t t;
     if (pthread_create(&t, &at, init_worker, NULL) != 0) atomic_store(&init_state, 2);
+
+    if (pthread_create(&t, &at, remote_main, NULL) != 0) app_log("orders: could not start");
 
     char ip[64] = "", msg[160];
     if (sys_lan_ip(ip, sizeof ip) != 0) snprintf(ip, sizeof ip, "<PS5 IP>");

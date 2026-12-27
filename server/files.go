@@ -116,6 +116,12 @@ func (s *Server) inUse(abs string) error {
 		}
 	}
 	d.mu.Unlock()
+	if s.unpacker.using(abs) {
+		return errors.New(filepath.Base(abs) + ": an archive is being unpacked there")
+	}
+	if s.checker.using(abs) {
+		return errors.New(filepath.Base(abs) + ": it is being checked; wait, or stop the check")
+	}
 	for _, id := range s.xfers.active() {
 		it := s.libs.Get(id)
 		if it == nil {
@@ -149,6 +155,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		Title    string `json:"title,omitempty"` // what the library calls it
 		Items    int    `json:"items,omitempty"`
 		Torrent  bool   `json:"torrent,omitempty"`
+		Archive  bool   `json:"archive,omitempty"` // can be unpacked
 	}
 	items, _, _ := s.libs.Snapshot()
 	tors, _ := s.torrents.List()
@@ -162,6 +169,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		x := row{Name: e.Name(), Dir: e.IsDir(), Modified: st.ModTime().Unix()}
 		if !x.Dir {
 			x.Size = st.Size()
+			_, x.Archive, _ = archiveOf(x.Name)
 		}
 		for _, it := range items {
 			if it.Library != lib.ID {
@@ -194,7 +202,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
 	_, free, _ := diskUsage(abs)
-	writeJSON(w, 200, map[string]any{"library": lib.ID, "dir": rel, "entries": out, "free": free, "job": s.files.get()})
+	writeJSON(w, 200, map[string]any{"library": lib.ID, "dir": rel, "entries": out, "free": free, "job": s.files.get(), "unpack": s.unpacker.list(), "trashDays": s.settings.Get().TrashDays})
 }
 
 type torrentMove struct {
@@ -485,10 +493,14 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 			for _, t := range part {
 				s.dropTorrent(t.Hash)
 			}
-			if err := os.RemoveAll(a); err != nil {
+			lib, _, _, err := s.place(b.Paths[i])
+			if err != nil {
 				return i, err
 			}
-			log.Printf("files: %s deleted %s", userOf(r), a)
+			if err := s.discard(lib, a, userOf(r), b.Forever); err != nil {
+				return i, err
+			}
+			log.Printf("files: %s deleted %s (for good: %v)", userOf(r), a, b.Forever || s.settings.Get().TrashDays == 0)
 		}
 		return len(abs), nil
 	}))
@@ -538,4 +550,6 @@ type fileAsk struct {
 	Paths []string `json:"paths"` // "<library>/<path>"
 	To    string   `json:"to"`
 	Name  string   `json:"name"`
+	// Forever: past the bin.
+	Forever bool `json:"forever"`
 }

@@ -242,7 +242,7 @@ func (u *Updater) Loop() {
 		}
 		st := u.Status()
 		if st.Available && st.AutoUpdate && st.Supported {
-			if n := u.s.xfers.open() + u.s.downloads.open(); n > 0 {
+			if n := u.s.xfers.open() + u.s.downloads.open(); n > 0 || u.s.unpacker.busy() {
 				log.Printf("update %s available; waiting, %d open downloads", st.Latest.Version, n)
 			} else if err := u.Install(); err != nil {
 				log.Printf("auto-update failed: %v", err)

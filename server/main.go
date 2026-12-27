@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -43,6 +44,11 @@ type Server struct {
 	torrents  *Torrents
 	downloads *Downloads
 	files     FileJobs
+	trash     *Trash
+	unpacker  *Unpacker
+	checker   *Checker
+	notifier  *Notifier
+	consoles  *Consoles
 	tls       *TLSManager
 	updater   *Updater
 	logs      *LogBook
@@ -82,6 +88,10 @@ func main() {
 	go s.users.Watch()
 	go s.updater.Loop()
 	go s.meta.Loop()
+	go s.notifier.Loop()
+	go s.notifier.watchTorrents()
+	go s.unpacker.Loop()
+	go s.checker.Loop()
 	s.downloads.pump()
 	go s.rescanLoop()
 	go func() {
@@ -143,6 +153,20 @@ func newServer(cfg Config) (*Server, error) {
 		xfers: Transfers{m: map[string]*Transfer{}}, history: NewHistory(cfg.DataDir), logs: logs}
 	logs.SetKeep(s.logKeepDays)
 	s.torrents = &Torrents{s: s}
+	s.notifier = NewNotifier(s)
+	s.trash = NewTrash(cfg.DataDir)
+	s.unpacker = NewUnpacker(s)
+	s.checker = NewChecker(s, cfg.DataDir)
+	s.consoles = &Consoles{m: map[string]*consoleState{}}
+	s.history.onFinish = func(x Install) {
+		if x.Kind != "rom" && x.Kind != "payload" {
+			where := x.Console
+			if where == "" {
+				where = "the console"
+			}
+			s.notifier.Done("“" + x.Title + "” has gone out to " + where + " in full.")
+		}
+	}
 	s.downloads = NewDownloads(s, cfg.DataDir)
 	s.meta = NewMetaStore(s, cfg.DataDir)
 	s.updater = NewUpdater(s, s.settings)
@@ -168,10 +192,34 @@ func (s *Server) scan() {
 	s.meta.Wake()
 }
 
+// sweep takes away what an unpacking that was cut off left behind.
+func (s *Server) sweep() {
+	for _, l := range s.libs.List() {
+		_ = filepath.WalkDir(l.Path, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && strings.HasPrefix(d.Name(), ".delos-") {
+				if strings.HasPrefix(d.Name(), ".delos-unpack-") && !s.unpacker.busy() {
+					os.RemoveAll(p)
+				}
+				return filepath.SkipDir
+			}
+			return nil
+		})
+	}
+}
+
 func (s *Server) rescanLoop() {
 	s.scan()
 	last := time.Now()
+	s.sweep()
+	hour := time.Now()
 	for range time.Tick(30 * time.Second) {
+		if time.Since(hour) > time.Hour {
+			hour = time.Now()
+			if d := s.settings.Get().TrashDays; s.files.op.TryLock() {
+				s.trash.purge(d)
+				s.files.op.Unlock()
+			}
+		}
 		if m := s.settings.Get().RescanMins; m > 0 && time.Since(last) >= time.Duration(m)*time.Minute {
 			s.scan()
 			last = time.Now()
@@ -246,6 +294,11 @@ func (s *Server) routes() http.Handler {
 	s.torrentRoutes(mux)
 	s.downloadRoutes(mux)
 	s.fileRoutes(mux)
+	s.trashRoutes(mux)
+	s.unpackRoutes(mux)
+	s.checkRoutes(mux)
+	s.notifyRoutes(mux)
+	s.consoleRoutes(mux)
 	s.adminRoutes(mux)
 	s.logRoutes(mux)
 	s.tlsRoutes(mux)
@@ -297,6 +350,9 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 		c.HasPic = c.HasPic && pics
 		c.Homebrew = brew[c.Library]
+		if x, ok := s.checker.result(it.onDisk()[0]); ok && x.State == "bad" {
+			c.Warning = "broken"
+		}
 		for _, p := range coming {
 			if incoming(&c, p) {
 				c.Warning = "downloading"

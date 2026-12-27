@@ -105,6 +105,16 @@ func (d *Devices) List(user string) []Device {
 	return out
 }
 
+func (d *Devices) Get(id string) (Device, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.m[id]
+	if x == nil {
+		return Device{}, false
+	}
+	return *x, true
+}
+
 // Remove: user "" = any (an admin).
 func (d *Devices) Remove(id, user string) error {
 	d.mu.Lock()
@@ -222,7 +232,15 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 		}
 	})
 	mux.HandleFunc("GET /api/devices", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"devices": s.devices.List(userOf(r))})
+		type row struct {
+			Device
+			State *consoleState `json:"state"`
+		}
+		out := []row{}
+		for _, d := range s.devices.List(userOf(r)) {
+			out = append(out, row{d, s.consoles.view(d.ID)})
+		}
+		writeJSON(w, 200, map[string]any{"devices": out})
 	}))
 	mux.HandleFunc("POST /api/devices", s.sessionOnly(func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Code, Kind string }
@@ -251,6 +269,7 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 			httpErr(w, 404, err.Error())
 			return
 		}
+		s.consoles.forget(r.PathValue("id"))
 		log.Printf("audit: %s removed a paired device (from %s)", userOf(r), clientAddr(r))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))

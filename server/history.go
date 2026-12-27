@@ -30,6 +30,8 @@ type History struct {
 	mu   sync.Mutex
 	file string
 	list []Install // oldest first
+
+	onFinish func(Install)
 }
 
 func NewHistory(dir string) *History {
@@ -55,6 +57,9 @@ func (h *History) Finish(tok string) {
 		if h.list[i].Tok == tok && h.list[i].Finished == 0 {
 			h.list[i].Finished = time.Now().Unix()
 			_ = writeJSONFile(h.file, h.list)
+			if h.onFinish != nil {
+				h.onFinish(h.list[i])
+			}
 		}
 	}
 }

@@ -53,6 +53,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
    <label>Plain http address, when it isn't on the same port <input id="http_server" autocapitalize="off" spellcheck="false"></label>
    <label>Server IP, when the console's DNS can't find it <input id="host_ip" inputmode="decimal"></label>
    <label>Connections at once for one file <select id="lines"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>24</option><option>32</option></select></label>
+   <label><input id="remote" type="checkbox"> Let the server's page start installs on this console</label>
    <label><input id="open_browser" type="checkbox"> Open this page on the console when the payload starts</label>
   </details>
   <div class="row"><button class="p" id="save">Save</button><button id="pair">Pair with the server</button><span id="paired" class="d"></span></div>
@@ -85,9 +86,9 @@ function post(p,o){var b=Object.keys(o||{}).map(function(k){return k+'='+encodeU
 function show(w){['games','set','log'].forEach(function(x){$(x).hidden=x!==w});if(w==='log')get('/api/log').then(function(r){$('logtext').textContent=r.t;$('logtext').scrollTop=1e9})}
 $('b-games').onclick=function(){show('games');load()};$('b-set').onclick=function(){show('set')};$('b-log').onclick=function(){show('log')};
 function state(){return get('/api/state').then(function(r){if(r.s!==200){say(r.t,1);return}st=JSON.parse(r.t);
- ['server','http_server','host_ip','lines'].forEach(function(k){$(k).value=st[k]});['tls_verify','open_browser'].forEach(function(k){$(k).checked=!!st[k]});
+ ['server','http_server','host_ip','lines'].forEach(function(k){$(k).value=st[k]});['tls_verify','open_browser','remote'].forEach(function(k){$(k).checked=!!st[k]});
  $('paired').textContent=st.has_key?'Paired':'Not paired yet';if(st.install===2)say('The console\'s install service did not start ('+st.install_code+'). See the log.',1)})}
-function save(){var a=$('server').value.trim();if(a&&a.indexOf('://')<0)$('server').value='http://'+a;return post('/api/config',{server:$('server').value.trim(),http_server:$('http_server').value.trim(),host_ip:$('host_ip').value.trim(),lines:$('lines').value||16,tls_verify:$('tls_verify').checked?1:0,open_browser:$('open_browser').checked?1:0})}
+function save(){var a=$('server').value.trim();if(a&&a.indexOf('://')<0)$('server').value='http://'+a;return post('/api/config',{server:$('server').value.trim(),http_server:$('http_server').value.trim(),host_ip:$('host_ip').value.trim(),lines:$('lines').value||16,tls_verify:$('tls_verify').checked?1:0,open_browser:$('open_browser').checked?1:0,remote:$('remote').checked?1:0})}
 $('save').onclick=function(){save().then(function(r){say(r.s===200?'Saved.':r.t);state()})};
 var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(function(r){if(r.s!==200)return r;return post('/api/pair/start',{name:'PS5'})}).then(function(r){b.disabled=false;
  if(r.s!==200){say(r.t,1);return}$('code').textContent=r.t;$('pairing').hidden=false;clearInterval(pt);pt=setInterval(function(){post('/api/pair/poll').then(function(x){
@@ -95,17 +96,18 @@ var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(funct
 $('quit').onclick=function(){if(confirm('Stop the payload?'+(st.proxying?' An install is going through it and will fail.':'')))post('/api/quit').then(function(){say('Stopped.',1)})};
 try{$('route').value=localStorage.route||'proxy'}catch(e){}
 $('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=$('sys').onchange=function(){shown=60;draw()};var shown=60,opened={};
-var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload',rom:'ROM'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
+var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload',rom:'ROM'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server',broken:'damaged'};
+function newer(a,b){a=(a||'').split('.');b=(b||'').split('.');for(var i=0;i<Math.max(a.length,b.length);i++){var x=(+a[i]||0)-(+b[i]||0);if(x)return x>0}return false}
 function load(){if(!st.server||!st.has_key){show('set');return}return get('/api/library').then(function(r){if(r.s===401){say('The server does not know this console any more. Pair it again.',1);show('set');return}
- if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id&&i.kind!=='app'&&i.kind!=='rom')ids[i.title_id]=1});
- return post('/api/installed',{t:Object.keys(ids).join(',')}).then(function(x){have={};if(x.s===200)JSON.parse(x.t).forEach(function(i){have[i]=1});draw()})})}
+ if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;get('/api/state').then(function(x){if(x.s===200)st.free=JSON.parse(x.t).free});
+ return post('/api/installed',{}).then(function(x){have={};if(x.s===200)x.t.split(',').forEach(function(i){var a=i.split(':');if(a[0])have[a[0]]=a[1]||'?'});draw()})})}
 function draw(){var S=$('sys'),roms=items.filter(function(i){return i.kind==='rom'}),was=S.value,names={};roms.forEach(function(i){names[i.platform]=1});$('sort').hidden=!roms.length&&!items.some(function(i){return i.homebrew});
  S.hidden=!roms.length;S.textContent='';['All systems'].concat(Object.keys(names).sort()).forEach(function(n,x){var o=el('option','',n);o.value=x?n:'';S.appendChild(o)});S.value=names[was]?was:'';var s=$('q').value.trim().toLowerCase(),w=$('sort').value,m={},order=[],L=$('list');L.textContent='';
  items.forEach(function(i){if(w&&w!==(i.kind==='rom'?'r':i.homebrew?'h':'g')||S.value&&i.platform!==S.value)return;var k=i.kind==='rom'?i.id:i.platform+(i.homebrew?i.library+i.title:'')+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
  var count=0;order.forEach(function(k){var g=m[k];if(s&&!g.some(function(i){return(i.title+' '+i.title_id).toLowerCase().indexOf(s)>=0}))return;if(++count>shown)return;
   var main=g.filter(function(i){return i.kind==='game'})[0]||g[0],pic=g.filter(function(i){return i.has_icon})[0],sec=el('section','game'),img=pic?el('img'):el('div','ph'),box=el('div','grow');
   if(pic){img.loading='lazy';img.alt='';img.src='/api/icon/'+pic.id}sec.appendChild(img);sec.appendChild(box);box.appendChild(el('h2','',main.title));
-  var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'||main.kind==='rom'?'':main.title_id,main.year].filter(Boolean).join(' · ')+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);if(main.kind==='rom'||main.kind==='game'&&!main.homebrew)about(main,box);
+  var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'||main.kind==='rom'?'':main.title_id,main.year].filter(Boolean).join(' · ')+' ');var on=have[main.title_id];if(on){var best=g.filter(function(i){return i.kind==='game'||i.kind==='patch'}).reduce(function(a,i){return newer(i.version,a)?i.version:a},'');sub.appendChild(el('span','g','on this console'+(on==='?'?'':', '+on)));if(on!=='?'&&newer(best,on))sub.appendChild(el('span','w',' · the server has '+best))}box.appendChild(sub);if(main.kind==='rom'||main.kind==='game'&&!main.homebrew)about(main,box);
   var adds=g.filter(function(i){return i.kind==='dlc'}),into=box;if(adds.length>2){var bad=adds.filter(function(i){return i.warning}).length;into=el('details','adds');into.appendChild(el('summary','','Add-ons ('+adds.length+') · '+size(adds.reduce(function(a,i){return a+i.size},0))+(bad?' · '+bad+' incomplete or still downloading':'')));
    into.open=k in opened?opened[k]:!!s&&(main.title+' '+main.title_id).toLowerCase().indexOf(s)<0;into.firstChild.onclick=function(){opened[k]=!this.parentNode.open}}
   g.forEach(function(i){var row=el('div','item'),t=el('div','grow',kinds[i.kind]+' '+(i.kind==='dlc'?i.title+' ':'')+(i.version||'')+' · '+size(i.size));if(i.warning)t.appendChild(el('div','w',warns[i.warning]));
@@ -113,6 +115,7 @@ function draw(){var S=$('sys'),roms=items.filter(function(i){return i.kind==='ro
  if(count>shown){var M=el('button','','Show more ('+(count-shown)+' left)');M.onclick=function(){shown+=100;draw()};L.appendChild(M)}
  if(!L.firstChild)L.appendChild(el('p','d',items.length?'Nothing matches.':'The server has no packages for you yet.'))}
 function install(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Install anyway?'))return;
+ if(st.free>=0&&i.size>st.free&&!confirm('This needs '+size(i.size)+', but only '+size(st.free)+' is free on the console\'s own storage. Go on? That can be right when your games go to an M.2 or USB drive.'))return;
  if(i.kind==='game'&&have[i.title_id]&&!confirm(i.title+' is already on this console. Installing it again removes the installed copy and its updates first. Go on?'))return;
  b.disabled=true;say('Handing '+i.title+' to the console…',1);post('/api/install',{id:i.id,route:$('route').value}).then(function(r){b.disabled=false;if(r.s!==200){say(r.t,1);return}
   var j=JSON.parse(r.t);say(j.ok?'The console took it. Follow it under Downloads on the home screen.':'The console refused: '+(codes[j.code]?codes[j.code]+' ':'')+'('+j.code+')',!j.ok);moving()})}

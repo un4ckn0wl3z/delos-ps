@@ -83,13 +83,14 @@ function paged(per, row, none, cls) {
   return { el: el('div', {}, list, bar), set: x => { items = x; draw(); }, first: () => { at = 0; } };
 }
 
-const warnings = { incomplete: 'incomplete', sparse: 'may still be downloading', downloading: 'still downloading' };
+const warnings = { incomplete: 'incomplete', sparse: 'may still be downloading', downloading: 'still downloading', broken: 'damaged' };
 const kinds = { game: 'Game', patch: 'Update', dlc: 'Add-on', other: 'Other', app: 'App folder', payload: 'Payload', rom: 'ROM' };
 function group(items) {
   const m = new Map();
   for (const it of items) { const k = it.kind === 'rom' ? it.id : it.platform + (it.kind === 'app' || it.homebrew ? it.library + it.title : '') + (it.title_id || it.id); if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
   return [...m.values()].map(list => ({ list, main: list.find(x => x.kind === 'game') || list[0], icon: list.find(x => x.has_icon) }));
 }
+const newer = (a, b) => { a = (a || '').split('.'); b = (b || '').split('.'); for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = (+a[i] || 0) - (+b[i] || 0); if (x) return x > 0; } return false; };
 const cover = g => g.icon ? el('img', { class: 'cover', loading: 'lazy', alt: '', src: 'api/icon/' + g.icon.id }) : el('div', { class: 'cover' });
 
 async function libraryPage(box) {
@@ -117,14 +118,54 @@ async function libraryPage(box) {
     detail.replaceChildren(el('section', { class: 'panel' }, el('div', { class: 'hero' + (pic ? ' pic' : '') }, pic && el('img', { class: 'back', alt: '', src: 'api/pic/' + pic.id, onerror: ev => { ev.target.parentNode.classList.remove('pic'); ev.target.remove(); } }),
       el('div', { class: 'grow' }, el('h2', {}, g.main.title), el('div', { class: 'small' }, [g.main.platform, g.main.homebrew && 'Homebrew', g.main.kind !== 'app' && g.main.kind !== 'rom' && g.main.title_id, g.main.year].filter(Boolean).join(' · '))), el('button', { onclick: () => detail.replaceChildren() }, 'Close')),
       aboutBox(g.main, () => go('library')),
-      el('div', { class: 'list' }, g.list.map(i => el('div', {}, el('div', { class: 'grow' }, el('span', { class: 'badge' }, kinds[i.kind]), (i.kind === 'dlc' ? i.title + ' ' : '') + (i.version || ''),
-        el('div', { class: 'small dim' }, i.file)), i.warning && el('span', { class: 'small warn' }, warnings[i.warning]), el('span', { class: 'dim' }, size(i.size))))),
-      el('p', { class: 'small dim' }, ({ payload: 'To run it, open', app: 'To copy it to /data/homebrew, open', rom: 'To download it and choose the folder, open' }[g.main.kind] || 'To install, open') + ' the Delos PS page of your console.')));
+      onConsoles(g),
+      el('p', { class: 'small dim' }, ({ payload: 'To run it, open', app: 'To copy it to /data/homebrew, open', rom: 'To download it and choose the folder, open' }[g.main.kind] || 'To install from the console itself, open') + ' the Delos PS page of your console.')));
     detail.scrollIntoView({ block: 'start' });
   };
   [q, plat, sort, lib].forEach(x => x.addEventListener('input', () => { grid.first(); draw(); }));
   box.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' })), plat, d.items.some(i => sortOf(i) !== 'g') && sort, d.libraries.length > 1 && lib), el('div', { style: 'margin-top:14px' }, detail), out);
   draw();
+}
+
+// A game's packages, each with a button to send it to a console and, for admins, to check it.
+function onConsoles(g) {
+  const packages = ['game', 'patch', 'dlc', 'other'], ids = [...new Set(g.list.filter(i => packages.includes(i.kind)).map(i => i.title_id))];
+  const where = el('div'), rows = paged(25, i => el('div', {}, el('div', { class: 'grow' }, el('span', { class: 'badge' }, kinds[i.kind]), (i.kind === 'dlc' ? i.title + ' ' : '') + (i.version || ''),
+    el('div', { class: 'small dim' }, i.file), notes.get(i.id) || ''), i.warning && el('span', { class: 'small ' + (i.warning === 'broken' ? 'bad' : 'warn') }, warnings[i.warning]), el('span', { class: 'dim' }, size(i.size)),
+    me.admin && i.kind !== 'app' && el('button', { onclick: act(() => check(i)) }, 'Check'),
+    packages.includes(i.kind) && ready.length > 0 && el('button', { class: 'primary', onclick: act(() => send(i)) }, 'Install')), '');
+  const notes = new Map(), pick = el('select', { 'aria-label': 'Console' }), route = el('select', { 'aria-label': 'How to download' }, [['proxy', 'through the payload (proxy)'], ['http', 'by the system, http'], ['https', 'by the system, https']].map(([v, t]) => el('option', { value: v }, t)));
+  try { route.value = localStorage.route || 'proxy'; } catch (e) { /* no storage */ }
+  route.addEventListener('change', () => { try { localStorage.route = route.value; } catch (e) { /* no storage */ } });
+  let ready = [];
+  const send = async i => {
+    const c = ready.find(x => x.id === pick.value);
+    if (i.warning && !confirm('This file is ' + warnings[i.warning] + '. Install it anyway?')) return;
+    if (c.state.free >= 0 && i.size > c.state.free && !confirm('This needs ' + size(i.size) + ', but only ' + size(c.state.free) + ' is free on the own storage of ' + c.name + '. Go on? That can be right when its games go to an M.2 or USB drive.')) return;
+    if (i.kind === 'game' && i.title_id in c.state.have && !confirm(i.title + ' is already on ' + c.name + '. Installing it again removes the installed copy and its updates first. Go on?')) return;
+    const r = await api('api/devices/' + c.id + '/install', { item: i.id, route: route.value });
+    toast('Sent to ' + r.name + '. See Consoles for how it went.');
+  };
+  const check = async i => {
+    await api('api/admin/check', { ids: [i.id] });
+    const line = el('div', { class: 'small dim' }, 'Waiting to be checked…'), mine = run; notes.set(i.id, line); rows.set(g.list);
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000)); if (mine !== run || !line.isConnected) return;
+      const d = await api('api/admin/check?id=' + i.id);
+      if (d.now) line.textContent = 'Checking ' + d.now.name + (d.now.total ? ' · ' + (100 * d.now.done / d.now.total).toFixed(0) + '%' : d.now.done ? ' · ' + size(d.now.done) : '');
+      else if (!d.waiting) { result(line, d.result); return; }
+    }
+  };
+  const result = (line, x) => { line.className = 'small ' + (!x ? 'dim' : { ok: 'good', bad: 'bad', unsure: 'dim' }[x.state]); line.textContent = !x ? 'It could not be checked; the log says why.' : ({ ok: 'Checked, fine: ', bad: 'Damaged: ', unsure: 'Checked: ' })[x.state] + x.note + ' (' + when(x.t) + ')'; };
+  rows.set(g.list);
+  if (me.admin) g.list.slice(0, 25).forEach(async i => { const d = await api('api/admin/check?id=' + i.id).catch(() => ({})); if (d.result && !notes.has(i.id)) { const l = el('div'); result(l, d.result); notes.set(i.id, l); rows.set(g.list); } });
+  if (ids.length) api('api/devices').then(d => {
+    const all = d.devices.filter(x => x.kind !== 'browser' && x.state); ready = all.filter(x => x.state.online && x.state.remote);
+    const best = g.list.filter(i => i.kind === 'game' || i.kind === 'patch').reduce((a, i) => newer(i.version, a) ? i.version : a, '');
+    where.replaceChildren(...all.filter(x => ids.some(t => t in x.state.have)).map(x => { const v = x.state.have[ids.find(t => t in x.state.have)]; return el('p', { class: 'small', style: 'margin:0 0 6px' }, el('span', { class: 'good' }, 'On ' + x.name + (v && ': ' + v)), v && newer(best, v) && el('span', { class: 'warn' }, ' · the server has ' + best)); }));
+    if (ready.length) { pick.replaceChildren(...ready.map(x => el('option', { value: x.id }, x.name + (x.state.free >= 0 ? ' (' + size(x.state.free) + ' free)' : '')))); where.append(el('div', { class: 'row', style: 'margin:8px 0 12px' }, el('label', { class: 'f' }, 'Install on', pick), el('label', { class: 'f' }, 'Download', route))); rows.set(g.list); }
+  }).catch(() => {});
+  return el('div', {}, where, rows.el);
 }
 
 // Story, year and the rest, and for admins a way to correct a wrong match.
@@ -156,13 +197,14 @@ async function consolesPage(box) {
   const code = el('input', { class: 'code', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7, required: true, 'aria-label': 'Code from the console' }), list = el('div');
   const load = async () => {
     const d = (await api('api/devices')).devices.filter(x => x.kind !== 'browser');
-    list.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name, el('div', { class: 'small dim' }, 'Paired ' + when(x.created) + ' · last seen ' + when(x.lastSeen))),
+    list.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name + ' ', x.state && x.state.online && el('span', { class: 'badge' }, 'online'), x.state && el('div', { class: 'small dim' }, ['payload ' + x.state.version, x.state.free >= 0 && size(x.state.free) + ' free', Object.keys(x.state.have).length + ' games installed', !x.state.remote && 'installs from here are off'].filter(Boolean).join(' · ')),
+      x.state && x.state.orders.slice(0, 5).map(o => el('div', { class: 'small ' + (o.state === 'failed' || o.state === 'expired' ? 'bad' : 'dim') }, o.title + ': ' + ({ waiting: 'waiting for the console', taken: 'on its way to the installer', done: 'handed to the installer, see Activity', failed: 'not installed', expired: 'not sent' })[o.state] + (o.note ? ', ' + o.note : '') + ' · ' + when(o.t))), el('div', { class: 'small dim' }, 'Paired ' + when(x.created) + ' · last seen ' + when(x.lastSeen))),
       el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Remove ' + x.name + '? It has to pair again to use the library.')) return; await api('api/devices/' + x.id, undefined, 'DELETE'); await load(); }) }, 'Remove')))) : el('p', { class: 'empty' }, 'No console yet.'));
   };
   box.append(el('section', {}, el('h2', {}, 'Pair a console'), el('p', { class: 'dim' }, 'Send the delos-ps payload to the console, open its page, enter this server\'s address and press Pair. Type the code it shows here.'),
     el('form', { class: 'row', onsubmit: act(async () => { const r = await api('api/devices', { code: code.value }); code.value = ''; await load(); return r; }, r => r.name + ' is paired.') }, code, el('button', { type: 'submit', class: 'primary' }, 'Pair'))),
     el('section', {}, el('h2', {}, 'Your consoles'), list));
-  await load();
+  await load(); every(5000, load);
 }
 
 async function activityPage(box) {
@@ -238,7 +280,7 @@ async function accountPage(box) {
 async function filesPage(box) {
   const libs = (await api('api/library')).libraries;
   if (!libs.length) { box.append(el('p', { class: 'empty' }, 'No library yet. Add one under Admin.')); return; }
-  let at = libs[0].id, entries = [], ticked = new Set(), watching = false;
+  let at = libs[0].id, binDays = 0, entries = [], ticked = new Set(), watching = false;
   const nameOf = id => (libs.find(l => l.id === id) || {}).name || id;
   const lib = el('select', { 'aria-label': 'Library', onchange: act(() => open(lib.value)) }, libs.map(l => el('option', { value: l.id }, l.name)));
   const q = el('input', { type: 'search', placeholder: 'Search in this folder', 'aria-label': 'Search' }), crumbs = el('div', { class: 'crumbs' }), tools = el('div', { class: 'row', style: 'margin:12px 0' }), state = el('div');
@@ -256,22 +298,35 @@ async function filesPage(box) {
       el('button', { disabled: n !== 1, onclick: act(async () => { const old = [...ticked][0], name = prompt('New name', old); if (!name || name === old) return; await api('api/admin/files/rename', { paths: paths(), name }); await open(at); }) }, 'Rename'),
       el('button', { class: 'danger', disabled: !n, onclick: act(async () => {
         const t = entries.some(e => ticked.has(e.name) && e.torrent);
-        if (!confirm('Delete ' + what() + ' from the server?' + (t ? ' The torrents they belong to are taken off rtorrent\'s list too.' : '') + ' This can\'t be undone.')) return;
+        if (!confirm('Delete ' + what() + '?' + (t ? ' The torrents they belong to are taken off rtorrent\'s list.' : '') + (binDays ? ' You can get it back from the bin for ' + binDays + (binDays === 1 ? ' day.' : ' days. The room is only free after that.') : ' This can\'t be undone.'))) return;
         try { await api('api/admin/files/delete', { paths: paths() }); } finally { await open(at); }
       }, 'Done.') }, 'Delete'),
-      el('span', { class: 'sp' }), el('button', { onclick: act(async () => { const name = prompt('Name of the new folder'); if (!name) return; await api('api/admin/files/mkdir', { to: at, name }); await open(at); }) }, 'New folder'));
+      el('button', { hidden: !entries.some(e => ticked.has(e.name) && e.archive), onclick: act(async () => { const password = prompt('Its password. Leave this empty when it has none.', ''); if (password === null) return; await api('api/admin/unpack', { paths: [...ticked].filter(n => entries.some(e => e.name === n && e.archive)).map(n => at + '/' + n), password }); await open(at); }) }, 'Unpack'),
+      el('span', { class: 'sp' }), el('button', { onclick: act(async () => { const name = prompt('Name of the new folder'); if (!name) return; await api('api/admin/files/mkdir', { to: at, name }); await open(at); }) }, 'New folder'), el('button', { onclick: act(bin) }, 'Bin'));
   };
   const trail = (path, go) => path.split('/').map((p, i, a) => [i > 0 && ' / ', i < a.length - 1 ? el('button', { class: 'link', type: 'button', onclick: act(() => go(a.slice(0, i + 1).join('/'))) }, i ? p : nameOf(p)) : el('b', {}, i ? p : nameOf(p))]).flat();
   const get = dir => api('api/admin/files?dir=' + encodeURIComponent(dir));
   async function open(dir) {
     const d = await get(dir);
-    at = dir; entries = d.entries; ticked = new Set(); lib.value = dir.split('/')[0]; if (d.dir !== open.last) { q.value = ''; list.first(); } open.last = d.dir;
-    crumbs.replaceChildren(...trail(at, open).filter(Boolean), el('span', { class: 'dim small' }, ' · ' + size(d.free) + ' free')); draw(); job(d.job);
+    at = dir; binDays = d.trashDays; entries = d.entries; ticked = new Set(); lib.value = dir.split('/')[0]; if (d.dir !== open.last) { q.value = ''; list.first(); } open.last = d.dir;
+    crumbs.replaceChildren(...trail(at, open).filter(Boolean), el('span', { class: 'dim small' }, ' · ' + size(d.free) + ' free')); draw(); job(d);
   }
-  const job = j => {
-    state.replaceChildren(...[j.running && el('p', {}, 'Moving ' + (j.current || '') + (j.total ? ' · ' + size(j.done) + ' of ' + size(j.total) : ''), j.total > 0 && el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * j.done / j.total).toFixed(1) + '%' }))), ...j.notes.map(n => el('p', { class: 'warn small' }, n))].filter(Boolean));
-    if (j.running && !watching) { watching = true; const mine = run, t = setInterval(async () => { if (mine !== run) { clearInterval(t); return; } const d = await get(at).catch(() => null); if (!d) return; if (!d.job.running) { clearInterval(t); watching = false; await open(at).catch(() => {}); } else job(d.job); }, 1000); }
+  let hid = new Set();
+  const job = d => {
+    const j = d.job, jobs = d.unpack.filter(x => !hid.has(x.id)).slice(0, 8), active = j.running || d.unpack.some(x => x.state === 'waiting' || x.state === 'running');
+    const line = (t, x) => el('div', {}, el('p', { style: 'margin:0 0 4px' }, t + (x.total ? ' · ' + size(x.done) + ' of ' + size(x.total) : x.done ? ' · ' + size(x.done) : '')), x.total > 0 && el('div', { class: 'bar', style: 'margin-bottom:12px' }, el('i', { style: 'width:' + Math.min(100, 100 * x.done / x.total).toFixed(1) + '%' })));
+    state.replaceChildren(...[j.running && line('Moving ' + (j.current || ''), j), ...j.notes.map(n => el('p', { class: 'warn small' }, n)),
+      ...jobs.map(x => x.state === 'running' ? line('Unpacking ' + x.name, x) : el('p', { class: 'small ' + (x.state === 'failed' ? 'bad' : 'dim') }, x.name + ': ' + ({ waiting: 'waiting to be unpacked', done: 'unpacked ', failed: 'not unpacked, ' })[x.state] + x.note + ' ', x.state !== 'waiting' && el('button', { class: 'link', onclick: () => { hid.add(x.id); job(d); } }, 'Hide')))].filter(Boolean));
+    if (active && !watching) { watching = true; const mine = run, t = setInterval(async () => { if (mine !== run) { clearInterval(t); return; } const e = await get(at).catch(() => null); if (!e) return; if (!e.job.running && !e.unpack.some(x => x.state === 'waiting' || x.state === 'running')) { clearInterval(t); watching = false; await open(at).catch(() => {}); } else job(e); }, 1000); }
   };
+  async function bin() {
+    const dlg = el('dialog', {}), top = el('p', { class: 'dim' }), empty = el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Delete everything in the bin for good?')) return; await api('api/admin/trash', { action: 'delete' }); await see(); }) }, 'Empty the bin');
+    const one = (x, action) => act(async () => { if (action === 'delete' && !confirm('Delete “' + x.name + '” for good?')) return; await api('api/admin/trash', { action, ids: [x.id] }); await see(); });
+    const items = paged(10, x => el('div', {}, el('div', { class: 'grow' }, x.name, el('div', { class: 'small dim' }, 'from ' + x.from + ' · ' + size(x.size) + ' · ' + x.user + ', ' + when(x.t) + ' · goes on ' + when(x.ends))), el('button', { onclick: one(x, 'restore') }, 'Put back'), el('button', { class: 'danger', onclick: one(x, 'delete') }, 'Delete')), 'The bin is empty.');
+    const see = async () => { const d = await api('api/admin/trash'); top.textContent = d.items.length ? size(d.size) + ' in it' : ''; empty.hidden = !d.items.length; items.set(d.items); };
+    dlg.append(el('h2', {}, 'Bin'), top, items.el, el('div', { class: 'row', style: 'margin-top:14px' }, el('button', { class: 'primary', onclick: () => dlg.close() }, 'Close'), empty));
+    dlg.addEventListener('close', () => { dlg.remove(); open(at).catch(() => {}); }); await see(); document.body.append(dlg); dlg.showModal();
+  }
   async function chooseDest() {
     const moving = paths(), names = new Set(ticked), from = at, where = el('div', { class: 'crumbs' }), dirs = el('div', { style: 'max-height:45vh;overflow:auto;margin:12px 0' }), dlg = el('dialog', {});
     let to = at;
@@ -332,10 +387,18 @@ async function adminPage(box) {
   box.append(el('section', {}, el('h2', {}, 'Settings'), el('form', { onsubmit: act(async ev => {
     const v = {}; for (const i of ev.target.querySelectorAll('[data-k]')) v[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value;
     await api('api/admin/settings', v);
-  }, 'Saved.') }, el('div', { class: 'row' }, num('rescanMins', 'Scan every (minutes, 0 = by hand)'), num('linkHours', 'Install links last (hours)'), num('logKeepDays', 'Keep logs (days)'), el('label', { class: 'f grow' }, 'rtorrent address', rt)),
-    el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('backgrounds', 'Show the packages\' large background pictures'), chk('logRequests', 'Log each download request a console makes')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
+  }, 'Saved.') }, el('div', { class: 'row' }, num('rescanMins', 'Scan every (minutes, 0 = by hand)'), num('linkHours', 'Install links last (hours)'), num('logKeepDays', 'Keep logs (days)'), num('trashDays', 'Keep deleted files (days, 0 = no bin)'), el('label', { class: 'f grow' }, 'rtorrent address', rt)),
+    el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('backgrounds', 'Show the packages\' large background pictures'), chk('logRequests', 'Log each download request a console makes'), chk('unpack', 'Unpack .zip, .rar and .7z after downloading (not in ROM libraries)'), chk('unpackDelete', 'Then delete the archive'), chk('checkNew', 'Check packages for damage after downloading')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
 
   const gi = el('input', { value: S.igdbId, autocomplete: 'off', spellcheck: false }), gs = el('input', { type: 'password', autocomplete: 'off', placeholder: S.igdbSet ? 'saved' : '' }), ra = el('input', { type: 'checkbox', checked: S.romArt });
+  const secret = (set, ph) => el('input', { type: 'password', autocomplete: 'off', placeholder: set ? 'saved' : ph });
+  const dh = secret(S.discordSet, 'https://discord.com/api/webhooks/…'), tt = secret(S.telegramSet, '123456:ABC…'), tc = el('input', { value: S.telegramChat, placeholder: '123456789 or @channel', autocomplete: 'off' }), nd = el('input', { type: 'checkbox', checked: S.notifyDone }), np = el('input', { type: 'checkbox', checked: S.notifyProblems });
+  box.append(el('section', {}, el('h2', {}, 'Notifications'), el('p', { class: 'dim' }, 'Discord: in a channel\'s settings, Integrations → Webhooks → New webhook, copy its address. Telegram: make a bot with @BotFather, send it a message, and enter its token and your chat\'s number.'),
+    el('form', { onsubmit: act(async () => { await api('api/admin/settings', { discordHook: dh.value, telegramToken: tt.value, telegramChat: tc.value, notifyDone: nd.checked, notifyProblems: np.checked }); again(); }, 'Saved.') }, el('div', { class: 'row' }, el('label', { class: 'f grow' }, 'Discord webhook', dh), el('label', { class: 'f grow' }, 'Telegram bot token', tt), el('label', { class: 'f' }, 'Telegram chat', tc)),
+      el('p', {}, el('label', { class: 'c' }, nd, 'When a download, torrent, unpacking or install is done'), el('label', { class: 'c' }, np, 'When something fails or a file is damaged')),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), (S.discordSet || S.telegramSet) && el('button', { type: 'button', onclick: act(async () => { await api('api/admin/notify/test', {}); }, 'Sent.') }, 'Send a test'),
+        S.discordSet && el('button', { type: 'button', class: 'danger', onclick: act(async () => { await api('api/admin/settings', { discordHook: '-' }); again(); }) }, 'Remove Discord'), S.telegramSet && el('button', { type: 'button', class: 'danger', onclick: act(async () => { await api('api/admin/settings', { telegramToken: '-', telegramChat: '' }); again(); }) }, 'Remove Telegram')))));
+
   box.append(el('section', {}, el('h2', {}, 'Game information'), el('p', { class: 'dim' }, 'Story, year, genres, score and pictures come from IGDB, with a free key: at dev.twitch.tv/console, register an application (any name, OAuth redirect http://localhost, type Confidential) and copy its Client ID and a new secret here. What is found is kept on this server.'),
     el('form', { onsubmit: act(async () => { await api('api/admin/settings', { igdbId: gi.value, igdbSecret: gs.value, romArt: ra.checked }); again(); }, 'Saved. Looking games up in the background.') }, el('div', { class: 'row' }, el('label', { class: 'f grow' }, 'Client ID', gi), el('label', { class: 'f grow' }, 'Client secret', gs)),
       el('p', {}, el('label', { class: 'c' }, ra, 'Box art for ROMs from libretro-thumbnails on GitHub (no key; sends the game\'s file name)')), el('button', { type: 'submit', class: 'primary' }, 'Save')),

@@ -289,10 +289,21 @@ func (d *Downloads) run(ctx context.Context, x *Download) {
 		x.State, x.Note, x.Ended = "failed", err.Error(), time.Now().Unix()
 		log.Printf("download: %s from %s failed: %v", x.Name, hostOnly(x.URL), err)
 	}
+	gone, end := x.gone, *x
 	d.saveLocked()
 	d.mu.Unlock()
 	if err == nil {
 		go d.s.scan()
+		if !gone {
+			d.s.notifier.Done("“" + end.Name + "” is downloaded.")
+			go d.s.arrived(end)
+		}
+	} else if end.State == "failed" {
+		name := end.Name
+		if name == "" {
+			name = "A file from " + hostOnly(end.URL)
+		}
+		d.s.notifier.Problem("“" + name + "” could not be downloaded: " + end.Note)
 	}
 	d.pump()
 }

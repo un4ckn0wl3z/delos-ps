@@ -50,7 +50,7 @@ jobs:
             o=${t%/*}; a=${t#*/}; x=; [ $o = windows ] && x=.exe
             (cd server && CGO_ENABLED=0 GOOS=$o GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=$V" -o ../dist/delos-ps-server-$o-$a$x .)
           done
-          cp payload/delos-ps.elf dist/
+          cp payload/delos-ps.elf server/THIRD_PARTY.txt dist/
           cp -r extension /tmp/delos-ps-extension && sed -i "s/\"version\": \"0.0.0\"/\"version\": \"$V\"/" /tmp/delos-ps-extension/manifest.json && grep -q "\"$V\"" /tmp/delos-ps-extension/manifest.json
           (cd /tmp && zip -qr "$GITHUB_WORKSPACE/dist/delos-ps-extension.zip" delos-ps-extension)
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS

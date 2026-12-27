@@ -10,7 +10,7 @@
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
 > [!NOTE]
-> **Early days (0.4).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
+> **Early days (0.6).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
 >
 > | On a PS5 with 14.42 | |
 > |---|---|
@@ -72,11 +72,15 @@ The games shown are made up.
 | Homebrew | libraries of their own for packages, `.elf` payloads and app folders |
 | ROMs | 40 or so systems, copied to the folder you choose, with a queue |
 | Game information | story, year, genres, score and pictures from IGDB; box art for ROMs without a key |
-| Consoles | paired with a six-digit code; each has its own key that you can remove |
+| Consoles | paired with a six-digit code; each has its own key that you can remove; shows what is installed, its version and the free space |
+| Install from anywhere | send a package to a console from the server's page |
+| Archives | `.zip`, `.rar` and `.7z`, in parts too, are unpacked after downloading |
+| Checks | packages and archives are checked for damage |
+| Notifications | Discord and Telegram |
 | Installs | progress, cancel, history, signed links that expire |
 | Downloads | http and https links straight into a library, with resume; magnets and `.torrent` files through your rtorrent |
 | Your browser | an extension and a userscript that send downloads to the server |
-| Files | admins move, rename and delete what is in the libraries |
+| Files | admins move, rename and delete what is in the libraries, with a bin |
 | HTTPS | on the same port as http; Let's Encrypt through Cloudflare DNS |
 | Upkeep | logs you can search, download and clear, restart from the web page, self-update from GitHub releases |
 
@@ -177,7 +181,8 @@ Everything found is kept on your server. When the name isn't close enough nothin
 - A link goes to the library and folder you choose, or, for packages and most cartridge ROMs, where its name says it belongs.
 - Three run at a time. They go on where they stopped after a break or a restart, when the site allows it. If a link has expired, **New link** carries on with a fresh one.
 - Nothing is written over. A file of the same name gets a number, one of the same name and size isn't fetched again.
-- Archives stay as they are: a `.pkg` inside a `.zip` or `.rar` has to be unpacked by you.
+- `.zip`, `.rar` and `.7z` are unpacked beside the archive once every part is in, but not in ROM libraries, as emulators take them zipped. For one with a password, or one that came by torrent, tick it under **Files** and press **Unpack**. A `.zip` with a password can't be opened. Whether this happens, and whether the archive is deleted after, is set under **Admin → Settings**.
+- A `.pkg` is checked for damage when it has come in.
 - The server only fetches from the internet, never from itself or its own network.
 
 ### From your browser
@@ -202,6 +207,33 @@ Everything found is kept on your server. When the name isn't close enough nothin
 - The page's address, the browser's name and the site's cookies go along, so files behind a sign-in work. Cookies are forgotten when the download is done. If your server's address is `http://`, cookies are not sent unless you allow it, because others on the way could read them.
 - Links made for one browser or one address, and downloads a page builds by itself, can't be handed over. Keep those in the browser: Alt+click, or **Let the browser do it**.
 
+## Install from the server's page
+
+Open a game in the **Library** and press **Install**. The console has to be on with the payload running, but you can be anywhere: the payload asks the server for orders, so no port has to be opened at home. How it went is under **Consoles**.
+
+<img src="docs/images/server-install.png" alt="A game's panel with its version on the console, the free space, and Install buttons" width="100%">
+
+- Only the user who paired a console can send to it, and only packages. Payloads, app folders and ROMs are started from the console's own page.
+- It can be switched off on the payload's page, under **Settings → More**.
+- Both pages show the version that is installed and warn when the console's own storage is too small. The versions come from the console's own files; when an update was installed and the old version still shows, trust the console.
+
+## Checking for damage
+
+**Check** in a game's panel compares a file with whatever it carries to compare with:
+
+| File | Compared with |
+|---|---|
+| part of a torrent | every piece, by rtorrent |
+| PS4 package | the sha256 of the game's data in its header |
+| PS5 package | the checksums of its headers only. The game's data has none that can be read here, so the answer is never "fine" |
+| `.zip`, `.rar`, `.7z` | the checksum of every file in it |
+
+A damaged file is marked in the library and on the console. Packages that a tool changed without updating their checksum are reported as damaged too.
+
+## Notifications
+
+Under **Admin → Notifications**, a Discord webhook or a Telegram bot tells you when a download, torrent, unpacking or install is done, and when something fails or is damaged. The names of the files go to Discord or Telegram.
+
 ## Files
 
 **Files** shows admins what is in each library, to move, rename and delete, or to make folders.
@@ -211,7 +243,7 @@ Everything found is kept on your server. When the name isn't close enough nothin
 - Moving between disks copies first and deletes the original after. Nothing is written over.
 - A torrent follows the files it seeds. If only a part of it is moved or deleted, or its file is renamed, it is taken off rtorrent's list.
 - What a console or a download is using can't be moved or deleted.
-- Deleting is for good; there is no bin.
+- What you delete goes to the **Bin** for 7 days, or as long as you set under **Admin → Settings** (0 = no bin). Its room is only free after that, or when you empty the bin.
 
 ## Good to know
 

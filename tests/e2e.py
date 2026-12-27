@@ -105,7 +105,7 @@ class Sites(http.server.BaseHTTPRequestHandler):
         self.out(BOX if p.endswith("/Night Rails 2 (World).png") else b"no", 200 if p.endswith("/Night Rails 2 (World).png") else 404)
 import urllib.parse
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 9923), Sites).serve_forever, daemon=True).start()
-env = dict(os.environ, DELOSPS_IGDB_URL="http://127.0.0.1:9923", DELOSPS_TWITCH_URL="http://127.0.0.1:9923/token", DELOSPS_IGDB_IMG_URL="http://127.0.0.1:9923/img", DELOSPS_ART_URL="http://127.0.0.1:9923/art", DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1", DELOSPS_DOWNLOAD_LAN="1")
+env = dict(os.environ, DELOSPS_IGDB_URL="http://127.0.0.1:9923", DELOSPS_TWITCH_URL="http://127.0.0.1:9923/token", DELOSPS_IGDB_IMG_URL="http://127.0.0.1:9923/img", DELOSPS_ART_URL="http://127.0.0.1:9923/art", DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1", DELOSPS_DOWNLOAD_LAN="1", DELOSPS_NOTIFY_ANY="1", DELOSPS_TELEGRAM_URL="http://127.0.0.1:9928")
 def server():
     p = subprocess.Popen([f"{W}/server", "-root", games, "-data", f"{W}/data", "-pass", "secret123", "-listen", f":{SP}", "-tls-cert", f"{W}/s.crt", "-tls-key", f"{W}/s.key"], env=env, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL)
     procs.append(p); return p
@@ -180,6 +180,11 @@ open("{W}/got", "w").write(u.split("//")[0] + " " + str(n) + " " + h.hexdigest()
 os.chmod(hook, 0o755)
 for d in ("host", "data", "usb"): shutil.rmtree(f"/tmp/delos-ps-{d}", ignore_errors=True)
 for d in ("data", "usb"): os.makedirs(f"/tmp/delos-ps-{d}")
+def on_console(tid, meta, body):
+    os.makedirs(f"/tmp/delos-ps-data/app/{tid}"); os.makedirs(f"/tmp/delos-ps-data/appmeta/{tid}")
+    open(f"/tmp/delos-ps-data/app/{tid}/app.pkg", "w").close(); open(f"/tmp/delos-ps-data/appmeta/{tid}/{meta}", "wb").write(body)
+on_console("CUSA00001", "param.sfo", sfo({"APP_VER": "01.00", "TITLE": "x", "VERSION": "01.02"})); on_console("PPSA00009", "param.json", b'{"titleId":"PPSA00009", "contentVersion" : "01.002.003<script>"}')
+os.makedirs("/tmp/delos-ps-data/app/CUSA99999"); on_console("CUSA00077", "param.sfo", b"\0PSF" + b"\xff" * 60)
 loaded = []
 def loader():
     l = socket.create_server(("127.0.0.1", 9921))
@@ -398,7 +403,7 @@ try:
 
     # ---- downloads over http, and browsers that send them ---
     big = os.urandom(6_000_000); seen = {"cookie": [], "ref": [], "ua": [], "ranges": [], "cuts": 2, "etag": '"one"', "rt": []}
-    slow = threading.Event()
+    slow = threading.Event(); extra = {}
     class Files(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
@@ -415,6 +420,7 @@ try:
                 return out(b"R" * 500, Content_Disposition="attachment; filename=\"../../Tiny: Cave 2 (World).nes\"")
             if p == "/t.torrent": return out(b"d4:infod4:name1:aee", Content_Type="application/x-bittorrent")
             if p == "/plain.zip": return out(b"Z" * 1000)
+            if p in extra: return out(extra[p])
             start = int(h["Range"][6:-1]) if h.get("Range") and h.get("If-Range", seen["etag"]) == seen["etag"] else 0
             self.send_response(206 if start else 200); self.send_header("ETag", seen["etag"])
             if start: self.send_header("Content-Range", f"bytes {start}-{len(big) - 1}/{len(big)}")
@@ -492,6 +498,101 @@ try:
     c, a = D(F + "/plain.zip", op=plain, headers=BH, library=ls["In"], folder="b"); check("browser: sends a link", until(a["id"], "done", "failed")["state"] == "done")
     c, b, h = req(plain, f"http://127.0.0.1:{SP}/delos-ps.user.js"); check("userscript: has the server's address, and no key", f"'http://127.0.0.1:{SP}'".encode() in b and b"__" not in b.replace(b"__proto__", b"") and "javascript" in h["Content-Type"])
     check("userscript: a made-up host is refused", req(plain, f"http://127.0.0.1:{SP}/delos-ps.user.js", headers={"Host": "a';alert(1)//"})[0] in (400, 404))
+
+    # ---- archives, the bin, checks, messages ---
+    import base64, binascii, io, zipfile
+    msgs = []
+    class Chat(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            msgs.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))); self.send_response(204 if "hook" in self.path else 200); self.send_header("Content-Length", "0"); self.end_headers()
+    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 9928), Chat).serve_forever, daemon=True).start()
+    def said(t, secs=10):
+        for _ in range(secs * 10):
+            if any(t in json.dumps(m[1], ensure_ascii=False) for m in msgs): return True
+            time.sleep(.1)
+        return False
+    check("notify: nothing set up is said plainly", S("/api/admin/notify/test", {})[0] == 400)
+    bot = "123456:" + "A" * 35
+    c, v = S("/api/admin/settings", {"discordHook": "http://127.0.0.1:9928/hook/key9", "telegramToken": bot, "telegramChat": "-1001"})
+    check("notify: the keys never come back", c == 200 and v["discordSet"] and v["telegramSet"] and "key9" not in json.dumps(v) + json.dumps(S("/api/admin/settings")[1]) and bot not in json.dumps(v), v)
+    check("notify: a test reaches both", S("/api/admin/notify/test", {})[0] == 200 and {m[0] for m in msgs} == {"/hook/key9", f"/bot{bot}/sendMessage"} and msgs[0][1]["allowed_mentions"] == {"parse": []}, msgs)
+    check("notify: bad keys are refused", S("/api/admin/settings", {"telegramToken": "nope"})[0] == 400 and S("/api/admin/settings", {"trashDays": 999})[0] == 400)
+    S("/api/admin/settings", {"rtorrent": "off"}); ud = f"{W}/un"; os.makedirs(ud); S("/api/admin/libraries", {"name": "Un", "path": ud, "type": ""}); U = next(l["id"] for l in S("/api/library")[1]["libraries"] if l["name"] == "Un")
+    def sealed(image, bad=False):
+        cid = "UP0000-CUSA00055_00-TESTGAME00000000"; b = bytearray(cnt(cid, 0x1a, 0, [(0x1000, sfo({"TITLE": "Sealed", "TITLE_ID": "CUSA00055", "CATEGORY": "gd", "APP_VER": "01.00"}))]))
+        struct.pack_into(">QQ", b, 0x20, 0x2000, len(b) - 0x2000); b[0x160:0x180] = hashlib.sha256(b[0x2000:]).digest()
+        struct.pack_into(">QQ", b, 0x410, len(b), len(image)); struct.pack_into(">Q", b, 0x430, len(b) + len(image)); b[0x440:0x460] = hashlib.sha256(image).digest()
+        return bytes(b) + (image[:-1] + bytes([image[-1] ^ 1]) if bad else image)
+    good, bad = sealed(os.urandom(900_000)), sealed(os.urandom(900_000), True)
+    def zipped(files, damage=False):
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as f:
+            for n, b in files: f.writestr(n, b)
+        b = bytearray(z.getvalue())
+        if damage: b[len(b) // 2] ^= 255
+        return bytes(b)
+    def jobs(name, secs=15):
+        for _ in range(secs * 10):
+            j = [x for x in S("/api/admin/unpack")[1]["jobs"] if x["name"] == name and x["state"] in ("done", "failed")]
+            if j: return j[0]
+            time.sleep(.1)
+        return S("/api/admin/unpack")[1]
+    extra["/one.zip"] = zipped([("good.pkg", good)]); extra["/many.zip"] = zipped([("Game/good.pkg", good), ("read:me.txt", b"hi")]); extra["/slip.zip"] = zipped([("../../out.pkg", good)]); extra["/torn.zip"] = zipped([("t.pkg", good)], True)
+    for n in ("one", "many", "slip", "torn"): D(F + f"/{n}.zip", library=U, folder=n)
+    j = {n: jobs(n + ".zip") for n in ("one", "many", "slip", "torn")}
+    check("unpack: one file goes beside its archive", j["one"]["state"] == "done" and sorted(os.listdir(ud + "/one")) == ["good.pkg", "one.zip"] and open(ud + "/one/good.pkg", "rb").read() == good, j["one"])
+    check("unpack: several get a folder", sorted(os.listdir(ud + "/many")) == ["many", "many.zip"] and sorted(os.listdir(ud + "/many/many")) == ["Game", "read_me.txt"], j["many"])
+    check("unpack: a path that leads out is refused", j["slip"]["state"] == "failed" and os.listdir(ud + "/slip") == ["slip.zip"] and not os.path.exists(W + "/out.pkg"), j["slip"])
+    check("unpack: a damaged archive leaves nothing", j["torn"]["state"] == "failed" and "damaged" in j["torn"]["note"] and os.listdir(ud + "/torn") == ["torn.zip"], j["torn"])
+    check("notify: done and failed", said("“one.zip” is unpacked") and said("“torn.zip” could not be unpacked") and said("“one.zip” is downloaded"), msgs)
+    def rar(vol, more, name, data, whole, before, after):  # RAR 4, stored, one file split over parts
+        def block(t, flags, body, tail=b""):
+            h = struct.pack("<BHH", t, flags, 7 + len(body)) + body; return struct.pack("<H", binascii.crc32(h) & 0xffff) + h + tail
+        f = struct.pack("<IIBIIBBHI", len(data), len(whole), 3, binascii.crc32(data if after else whole), 0x5a210000, 20, 0x30, len(name), 0x20) + name
+        return b"Rar!\x1a\x07\0" + block(0x73, 0x0011 | (0x0100 if vol == 0 else 0), b"\0" * 6) + block(0x74, 0x8000 | (1 if before else 0) | (2 if after else 0), f, data) + block(0x7b, 0x4000 | (1 if more else 0), b"")
+    extra["/g.part1.rar"] = rar(0, True, b"fromrar.pkg", good[:500_000], good, False, True); extra["/g.part2.rar"] = rar(1, False, b"fromrar.pkg", good[500_000:], good, True, False)
+    c, a = D(F + "/g.part2.rar", library=U, folder="r"); until(a["id"], "done"); time.sleep(.5); check("unpack: waits for the first part", not any(x["name"].startswith("g.") for x in S("/api/admin/unpack")[1]["jobs"]))
+    S("/api/admin/settings", {"unpackDelete": True}); D(F + "/g.part1.rar", library=U, folder="r"); j = jobs("g.part1.rar")
+    check("unpack: .rar in parts, and the archive goes to the bin after", j["state"] == "done" and os.listdir(ud + "/r") == ["fromrar.pkg"] and open(ud + "/r/fromrar.pkg", "rb").read() == good and {x["name"] for x in S("/api/admin/trash")[1]["items"]} == {"g.part1.rar", "g.part2.rar"}, (j, os.listdir(ud + "/r")))
+    S("/api/admin/settings", {"unpackDelete": False}); check("unpack: only archives", S("/api/admin/unpack", {"paths": [U + "/r/fromrar.pkg"]})[0] == 400)
+    check("bin: is not in the library", not any(".delos" in i["file"] for i in S("/api/library")[1]["items"]) and not any(e["name"].startswith(".") for e in S("/api/admin/files?dir=" + U)[1]["entries"]))
+    open(ud + "/r/g.part1.rar", "w").write("new"); S("/api/admin/trash", {"action": "restore"}); check("bin: put back beside what is there now", sorted(os.listdir(ud + "/r")) == ["fromrar.pkg", "g.part1 (2).rar", "g.part1.rar", "g.part2.rar"] and S("/api/admin/trash")[1]["items"] == [] and not os.path.exists(ud + "/.delos-trash"), os.listdir(ud + "/r"))
+    S("/api/admin/files/delete", {"paths": [U + "/r"]}); b1 = S("/api/admin/trash")[1]; S("/api/admin/trash", {"action": "delete"}); check("bin: emptied", len(b1["items"]) == 1 and b1["items"][0]["from"] == "Un" and b1["size"] > 900_000 and not os.path.exists(ud + "/.delos-trash"), b1)
+    S("/api/admin/files/delete", {"paths": [U + "/slip"], "forever": True}); S("/api/admin/settings", {"trashDays": 0}); S("/api/admin/files/delete", {"paths": [U + "/torn"]}); check("bin: past it, or without one", S("/api/admin/trash")[1]["items"] == [] and not os.path.exists(ud + "/slip") and not os.path.exists(ud + "/torn")); S("/api/admin/settings", {"trashDays": 7})
+    extra["/bad.pkg"] = bad; c, a = D(F + "/bad.pkg", library=U); until(a["id"], "done")
+    check("check: a damaged package is noticed after downloading", said("“bad.pkg” is damaged"))
+    S("/api/admin/rescan", {}); time.sleep(.5); it2 = {i["file"]: i for i in S("/api/library")[1]["items"] if i["library"] == U}; check("check: and marked", it2["bad.pkg"].get("warning") == "broken" and "warning" not in it2["one/good.pkg"], it2)
+    def verdict(id):
+        S("/api/admin/check", {"ids": [id]})
+        for _ in range(100):
+            d = S("/api/admin/check?id=" + id)[1]
+            if "now" not in d and not d["waiting"]: return d.get("result", {})
+            time.sleep(.1)
+    check("check: a good PS4 package", verdict(it2["one/good.pkg"]["id"]).get("state") == "ok"); x = verdict(p5["id"]); check("check: a PS5 package is not called good", x.get("state") == "unsure", x)
+    check("check: a cut one is bad", verdict(it["cut.pkg"]["id"]).get("state") == "bad"); S("/api/admin/settings", {"rtorrent": ""})
+    S("/api/admin/settings", {"discordHook": "-", "telegramToken": "-"}); check("notify: switched off", not S("/api/admin/settings")[1]["discordSet"] and S("/api/admin/notify/test", {})[0] == 400)
+    S("/api/admin/libraries/" + U, method="DELETE")
+
+    # ---- the console, from the server's page ---
+    def console(want=lambda s: s and s["online"], secs=30):
+        for _ in range(secs * 10):
+            d = [x for x in S("/api/devices")[1]["devices"] if not x.get("kind")][0]
+            if want(d["state"]): return d
+            time.sleep(.1)
+        return d
+    d = console(); check("console: tells what it has", d["state"]["have"] == {"CUSA00001": "01.00", "PPSA00009": "01.002.003", "CUSA00077": ""} and d["state"]["free"] > 0, d)
+    check("console: and tells its own page", sorted(P("/api/installed", "")[1].split(",")) == ["CUSA00001:01.00", "CUSA00077:", "PPSA00009:01.002.003"], P("/api/installed", ""))
+    P("/api/config", f"server=https://localhost:{SP}")
+    if os.path.exists(f"{W}/got"): os.remove(f"{W}/got")
+    I = f"/api/devices/{d['id']}/install"; t0 = time.time(); c, b = S(I, {"item": g["id"], "route": "proxy"})
+    for _ in range(300):
+        if os.path.exists(f"{W}/got") and os.path.getsize(f"{W}/got"): break
+        time.sleep(.1)
+    d = console(lambda s: s["orders"] and s["orders"][0]["state"] == "done"); check("console: installs when told to", c == 200 and open(f"{W}/got").read().split()[2] == want and d["state"]["orders"][0]["state"] == "done", (c, b, d))
+    check("console: only packages, and only its own user", S(I, {"item": hb["tool.elf"]["id"], "route": "send"})[0] == 400 and S(I, {"item": "00", "route": "http"})[0] == 404 and S(I, {"item": g["id"], "route": "http"}, op=plain, headers=B)[0] == 401)
+    check("console: a browser's key can't play console", req(plain, f"http://127.0.0.1:{SP}/api/console/poll", "v=1", headers={**BH, "Content-Type": "application/x-www-form-urlencoded"})[0] == 401 and req(web, f"http://127.0.0.1:{SP}/api/console/poll", "v=1", headers={"Content-Type": "application/x-www-form-urlencoded"})[0] == 403)
+    P("/api/config", "remote=0"); d = console(lambda s: not s["remote"], 45); check("console: can say no", S(I, {"item": g["id"], "route": "proxy"})[0] == 409, d); P("/api/config", "remote=1")
 
     # ---- files, for admins ---
     fd = f"{W}/fm"; f2 = f"{W}/fm2"; os.makedirs(fd + "/snes/sub"); os.makedirs(f2); os.symlink("/etc", fd + "/etc")

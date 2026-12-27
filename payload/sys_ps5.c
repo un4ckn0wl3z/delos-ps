@@ -19,6 +19,10 @@ const char *const SYS_HOMEBREW_DIR = "/data/homebrew";
 const char *const SYS_DRIVES[] = { "/data", "/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/usb4", "/mnt/usb5",
                                    "/mnt/usb6", "/mnt/usb7", "/mnt/ext0", "/mnt/ext1", NULL };
 
+const char *const SYS_APP_DIRS[] = { "/user/app", "/mnt/ext0/user/app", "/mnt/ext1/user/app", NULL };
+const char *const SYS_META_DIRS[] = { "/system_data/priv/appmeta", "/system_data/priv/appmeta/external", "/user/appmeta", "/user/appmeta/external", NULL };
+const char *const SYS_GAMES_DIR = "/user";
+
 /* A drive that isn't plugged in leaves an empty folder on the device above it. */
 int sys_drive_there(const char *path) {
     char up[64];
@@ -131,13 +135,6 @@ int sys_install(const char *url, const char *name) {
     m.ex_uri = m.playgo_scenario_id = m.content_id = m.icon_url = "";
     m.content_name = name;
     return sceAppInstUtilInstallByPackage(&m, &p, &g);
-}
-
-int sys_is_installed(const char *title_id) {
-    char p[64];
-    struct stat st;
-    snprintf(p, sizeof p, "/user/app/%s/app.pkg", title_id);
-    return stat(p, &st) == 0;
 }
 
 void sys_random(void *p, size_t n) {

@@ -24,6 +24,7 @@ typedef struct {
     char pin[65];          /* tls_verify off: the server's public key seen while pairing, sha256 */
     int  tls_verify;
     int  open_browser;
+    int  remote;           /* the server's page may start installs here */
     int  lines;            /* connections at once for one file, 1 to MAX_LINES */
 } conf_t;
 
@@ -78,6 +79,11 @@ int    path_ok(const char *p);              /* relative, no "..", nothing odd */
 int    folder_ok(const char *p);            /* absolute, on a drive we may write to */
 char  *folder_list(const char *p, size_t *len);
 
+/* ---- titles.c ---- */
+char  *titles_text(int max_age);            /* what is installed: "ID:version,…"; free it */
+void   version_json(const char *b, char out[17]);
+void   version_sfo(const char *b, size_t n, char out[17]);
+
 /* ---- main.c ---- */
 size_t json_str(char *out, size_t cap, const char *s);
 
@@ -85,6 +91,9 @@ size_t json_str(char *out, size_t cap, const char *s);
 extern const char *const SYS_DATA_DIR;
 extern const char *const SYS_HOMEBREW_DIR;
 extern const char *const SYS_DRIVES[]; /* NULL-ended */
+extern const char *const SYS_APP_DIRS[];  /* installed games; NULL-ended, like the next */
+extern const char *const SYS_META_DIRS[]; /* what the system knows about them */
+extern const char *const SYS_GAMES_DIR;   /* on the drive games go to */
 int  sys_drive_there(const char *path);
 int  sys_elf_port(void);
 long long sys_free_bytes(const char *path);
@@ -94,7 +103,6 @@ void sys_open_browser(const char *url);
 int  sys_lan_ip(char *out, size_t cap);
 int  sys_install_init(void);               /* 0 or Sony's code */
 int  sys_install(const char *url, const char *name);
-int  sys_is_installed(const char *title_id);
 void sys_random(void *p, size_t n);
 
 /* ---- page.S ---- */

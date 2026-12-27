@@ -159,6 +159,17 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, 
 // sessionOnly: people signed in on the web page, no keys.
 func (s *Server) sessionOnly(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, "") }
 
+// keyOnly: a console's key, never a browser's session.
+func (s *Server) keyOnly(h http.HandlerFunc) http.HandlerFunc {
+	return s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ps_") {
+			httpErr(w, 403, "for consoles only")
+			return
+		}
+		h(w, r)
+	})
+}
+
 // browserToo: the web page, or the key of a browser's extension or userscript ("br_…"),
 // which opens nothing but this. Only for users who may add downloads.
 func (s *Server) browserToo(h http.HandlerFunc) http.HandlerFunc {
