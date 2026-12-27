@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.png" alt="Delos PS" width="100%"></p>
 
+<p align="center">
+  <a href="https://github.com/un4ckn0wl3z/delos-ps/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/un4ckn0wl3z/delos-ps?style=flat-square&color=3b6fd6"></a>
+  <a href="https://github.com/un4ckn0wl3z/delos-ps/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/un4ckn0wl3z/delos-ps/build.yml?branch=main&style=flat-square"></a>
+</p>
+
 <p align="center"><a href="README.md">English</a> · <b>ภาษาไทย</b></p>
 
 เก็บ package PS4 / PS5 ของคุณเองไว้บน seedbox แล้วติดตั้งลงเครื่องผ่านเน็ต Delos PS เป็นพี่น้องของ [Delos](https://github.com/un4ckn0wl3z/delos) และใช้โค้ดส่วนผู้ใช้, HTTPS, rtorrent, log และอัปเดตร่วมกัน
@@ -59,7 +64,7 @@
 
 ### 1. Server
 
-รันบน seedbox (ใช้ได้เมื่อมี release แล้ว):
+รันบน seedbox:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/deploy/install.sh \
@@ -76,7 +81,7 @@ BINARY=./delos-ps-server-linux-amd64 PKG_ROOT=~/torrents/rtorrent bash install.s
 
 ### 2. Payload
 
-Jailbreak เครื่อง โหลด kstuff แล้วส่ง payload เข้า ELF loader:
+โหลด `delos-ps.elf` จาก [release ล่าสุด](https://github.com/un4ckn0wl3z/delos-ps/releases/latest) จากนั้น jailbreak เครื่อง โหลด kstuff แล้วส่ง payload เข้า ELF loader:
 
 ```bash
 nc -w 5 <IP ของ PS5> 9021 < delos-ps.elf
@@ -125,6 +130,10 @@ python3 tests/e2e.py
 ```
 
 เฟิร์มแวร์ 14.42 ต้องใช้ SDK ที่ build จาก branch `main` ตั้งแต่ commit `dfcd88c` ขึ้นไป
+
+## ออก release
+
+แก้เลขใน `VERSION` แล้ว push เข้า `main` เมื่อทดสอบผ่าน GitHub Actions จะออก release `v<VERSION>` ให้เอง มีไฟล์ server, payload และ `SHA256SUMS` ถ้าไม่ได้แก้ `VERSION` จะแค่ build และทดสอบ
 
 ## ขอบคุณ
 

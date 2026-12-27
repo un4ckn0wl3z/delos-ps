@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.1.1"
+#ifndef APP_VERSION /* the Makefile takes it from ../VERSION */
+#define APP_VERSION "dev"
+#endif
 #define APP_PORT    9777
 #define URL_CAP     1024
 

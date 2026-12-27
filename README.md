@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.png" alt="Delos PS" width="100%"></p>
 
+<p align="center">
+  <a href="https://github.com/un4ckn0wl3z/delos-ps/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/un4ckn0wl3z/delos-ps?style=flat-square&color=3b6fd6"></a>
+  <a href="https://github.com/un4ckn0wl3z/delos-ps/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/un4ckn0wl3z/delos-ps/build.yml?branch=main&style=flat-square"></a>
+</p>
+
 <p align="center"><b>English</b> · <a href="README.th.md">ภาษาไทย</a></p>
 
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
@@ -59,7 +64,7 @@ The games shown are made up.
 
 ### 1. Server
 
-On the seedbox, once there is a release:
+On the seedbox:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/deploy/install.sh \
@@ -76,7 +81,7 @@ It prints the address and the admin's password. No root is needed.
 
 ### 2. Payload
 
-Jailbreak the console, load kstuff, then send the payload to the ELF loader:
+Get `delos-ps.elf` from the [latest release](https://github.com/un4ckn0wl3z/delos-ps/releases/latest). Jailbreak the console, load kstuff, then send the payload to the ELF loader:
 
 ```bash
 nc -w 5 <PS5 IP> 9021 < delos-ps.elf
@@ -125,6 +130,10 @@ python3 tests/e2e.py
 ```
 
 Firmware 14.42 needs an SDK built from its `main` branch, at commit `dfcd88c` or later.
+
+## Releases
+
+Raise the number in `VERSION` and push to `main`. When the tests pass, GitHub Actions makes the release `v<VERSION>` with the servers, the payload and `SHA256SUMS`. A push that leaves `VERSION` alone is only built and tested.
 
 ## Thanks
 

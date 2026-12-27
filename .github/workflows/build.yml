@@ -1,21 +1,39 @@
 name: build
+# Every push is built and tested. A push to main whose VERSION has no release yet is
+# released too, so a release is: raise VERSION, push. Servers with auto-update take it by themselves.
 on:
   push: { branches: [main] }
   pull_request:
   workflow_dispatch:
-    inputs:
-      release: { description: Make a release of the version in VERSION, type: boolean, default: false }
 permissions:
   contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # The PS5 payload SDK at the commit that added firmware 14.42.
   SDK_COMMIT: dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - id: v
+        name: Is this a new version?
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V=$(cat VERSION)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must look like 1.2.3"; exit 1; }
+          R=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            OUT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$V" 2>&1) || { grep -q "HTTP 404" <<<"$OUT" && R=true || { echo "$OUT"; exit 1; }; }
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"; echo "release=$R" >> "$GITHUB_OUTPUT"
+          echo "Version $V, release: $R" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@v6
         with: { go-version: stable, cache: false }
       - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 llvm-18 unzip
       - run: cd server && go vet ./... && go test ./...
@@ -28,25 +46,36 @@ jobs:
       - name: Servers
         run: |
           V=$(cat VERSION); mkdir dist
-          for t in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+          for t in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
             o=${t%/*}; a=${t#*/}; x=; [ $o = windows ] && x=.exe
             (cd server && CGO_ENABLED=0 GOOS=$o GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=$V" -o ../dist/delos-ps-server-$o-$a$x .)
           done
           cp payload/delos-ps.elf dist/
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: delos-ps, path: dist }
   release:
-    if: inputs.release
     needs: build
+    if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with: { name: delos-ps, path: dist }
-      - env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          V: v${{ needs.build.outputs.version }}
         run: |
-          V=v$(cat VERSION)
-          gh release view "$V" >/dev/null 2>&1 && { echo "$V is out already: raise VERSION"; exit 1; }
-          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --generate-notes
+          (cd dist && sha256sum -c SHA256SUMS)
+          cat > notes.md <<NOTES
+          **Server** (seedbox), new or update:
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/$GH_REPO/$V/deploy/install.sh | PKG_ROOT=~/torrents/rtorrent bash
+          \`\`\`
+          Servers with auto-update on take this version by themselves.
+
+          **PS5**: send \`delos-ps.elf\` to the ELF loader (port 9021) after the jailbreak and kstuff.
+          NOTES
+          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --notes-file notes.md --generate-notes
