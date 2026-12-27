@@ -72,7 +72,7 @@ impl Server {
         let head = String::from_utf8_lossy(&head).into_owned();
         let mut first = head.lines().next().unwrap_or_default().split(' ');
         let (method, path) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
-        let mut parts = path.split('/').skip(1);
+        let mut parts = file_path(path).split('/').skip(1);
         let found = match (parts.next(), parts.next(), parts.next(), parts.next()) {
             (Some("f"), Some(t), Some(name), None) => self.get(t).filter(|o| o.name == name).map(|o| (t.to_string(), o)),
             _ => None,
@@ -142,6 +142,12 @@ impl Offer {
     }
 }
 
+/// The console adds a query of its own to the address ("?…"), and may send all of it.
+fn file_path(target: &str) -> &str {
+    let t = target.strip_prefix("http://").map_or(target, |r| r.find('/').map_or("/", |i| &r[i..]));
+    t.split(['?', '#']).next().unwrap_or_default()
+}
+
 /// None = the whole file (several ranges, or something odd), Err = beyond its end.
 fn parse_range(r: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some((a, b)) = r.strip_prefix("bytes=").and_then(|r| r.split_once('-')) else { return Ok(None) };
@@ -157,6 +163,12 @@ fn parse_range(r: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paths() {
+        for t in ["/f/ab/x.pkg", "/f/ab/x.pkg?threadId=0&a=/b", "http://192.168.1.2:26480/f/ab/x.pkg?x"] {
+            assert_eq!(file_path(t), "/f/ab/x.pkg");
+        }
+    }
     #[test]
     fn ranges() {
         assert_eq!(parse_range("bytes=0-9", 100), Ok(Some((0, 10))));

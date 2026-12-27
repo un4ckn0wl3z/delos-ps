@@ -316,6 +316,7 @@ impl Core {
                         let o = self.server.get(&j.id);
                         if o.as_ref().is_some_and(|o| o.sent() >= j.item.size) && j.taken { self.edit(&j.id, |x| x.state = State::Done); }
                     }
+                    State::Done if !j.order.is_empty() && self.server.get(&j.id).is_none() && j.path.exists() => { let _ = self.whole(j); }
                     // The console may come back for a part, so the file stays a while.
                     State::Done if j.mode == Mode::Live && self.conf.lock().unwrap().drop_live => {
                         let idle = self.server.get(&j.id).is_none_or(|o| o.last.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(600)));

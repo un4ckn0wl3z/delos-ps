@@ -37,7 +37,7 @@ subprocess.run(["make", "-s", "-W", "main.c", "host"], cwd=ROOT + "/payload", ch
 hook = f"{W}/hook.py"
 open(hook, "w").write(f'''#!/usr/bin/env python3
 import hashlib, os, re, sys, time, urllib.request
-u = sys.argv[1]; t0 = time.time()
+u = sys.argv[1] + "?threadId=0&x=/y"; t0 = time.time() # the console adds something like it
 def get(r, m="GET"): return urllib.request.urlopen(urllib.request.Request(u, method=m, headers={{"Range": r}} if r else {{}}), timeout=60)
 n = int(get(None, "HEAD").headers["Content-Length"]); h = hashlib.sha256()
 end = get(f"bytes={{n-70000}}-").read(); assert len(end) == 70000
