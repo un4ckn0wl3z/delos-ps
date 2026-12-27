@@ -594,6 +594,26 @@ try:
     check("console: a browser's key can't play console", req(plain, f"http://127.0.0.1:{SP}/api/console/poll", "v=1", headers={**BH, "Content-Type": "application/x-www-form-urlencoded"})[0] == 401 and req(web, f"http://127.0.0.1:{SP}/api/console/poll", "v=1", headers={"Content-Type": "application/x-www-form-urlencoded"})[0] == 403)
     P("/api/config", "remote=0"); d = console(lambda s: not s["remote"], 45); check("console: can say no", S(I, {"item": g["id"], "route": "proxy"})[0] == 409, d); P("/api/config", "remote=1")
 
+    # ---- rtorrent: is there one, and one of our own ---
+    x = S("/api/admin/rtorrent")[1]; check("rtorrent: a silent one is said", x["state"] == "silent" and not x["own"], x)
+    renv = {k: v for k, v in env.items() if k != "DELOSPS_RTORRENT"}; renv.update(HOME=W, DELOSPS_RTORRENT_URL="http://127.0.0.1:9924"); os.makedirs(f"{W}/rl")
+    rtbin = os.environ.get("RTORRENT_BIN", ""); arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine)
+    extra[f"/rtorrent-linux-{arch}"] = b"#!/bin/sh\necho no\n"
+    def rserver(): return subprocess.Popen([f"{W}/server", "-root", f"{W}/rl", "-data", f"{W}/rd", "-pass", "secret123", "-listen", f":{SP + 2}"], env=renv, stderr=open(f"{W}/rserver.log", "a"), stdout=subprocess.DEVNULL)
+    rp = rserver(); time.sleep(1.5); rj = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    def R(p, d=None):
+        c, b, _ = req(rj, f"http://127.0.0.1:{SP + 2}{p}", d if d is None else json.dumps(d), headers={"Content-Type": "application/json"}); return c, json.loads(b or b"{}")
+    R("/api/login", {"username": "admin", "password": "secret123"}); x = R("/api/admin/rtorrent")[1]; check("rtorrent: none is said", x["state"] == "missing" and x["cannot"] == "", x)
+    c, x = R("/api/admin/rtorrent", {"action": "setup"}); check("rtorrent: another file than the known one is refused", c == 400 and "checksum" in x["error"] and not os.path.exists(f"{W}/rd/rtorrent/rtorrent"), x)
+    if rtbin:
+        extra[f"/rtorrent-linux-{arch}"] = open(rtbin, "rb").read(); c, x = R("/api/admin/rtorrent", {"action": "setup"}); y = R("/api/admin/rtorrent")[1]
+        check("rtorrent: set up and running", c == 200 and y["state"] == "ok" and y["ownRunning"] and y["torrents"] == 0, (x, y))
+        l = json.loads(req(rj, f"http://127.0.0.1:{SP + 2}/api/library")[1])["libraries"][0]["id"]; c, _ = R("/api/downloads", {"library": l, "url": "magnet:?xt=urn:btih:" + "b" * 40}); y = R("/api/torrents")[1]; check("rtorrent: takes a magnet", c == 200 and len(y["torrents"]) == 1, y)
+        rp.kill(); rp.wait(); rp = rserver(); time.sleep(1.5); R("/api/login", {"username": "admin", "password": "secret123"}); y = R("/api/admin/rtorrent")[1]; check("rtorrent: goes on without the server", y["state"] == "ok" and y["torrents"] == 1, y)
+        R("/api/admin/rtorrent", {"action": "stop"}); y = R("/api/admin/rtorrent")[1]; c, _ = R("/api/admin/rtorrent", {"action": "start"}); z = R("/api/admin/rtorrent")[1]; check("rtorrent: stop and start keep its list", y["own"] and not y["ownRunning"] and c == 200 and z["torrents"] == 1, (y, z))
+        c, _ = R("/api/admin/rtorrent", {"action": "remove"}); y = R("/api/admin/rtorrent")[1]; check("rtorrent: removed", c == 200 and not y["own"] and y["state"] == "missing", y)
+    rp.kill()
+
     # ---- files, for admins ---
     fd = f"{W}/fm"; f2 = f"{W}/fm2"; os.makedirs(fd + "/snes/sub"); os.makedirs(f2); os.symlink("/etc", fd + "/etc")
     for n in ("a.sfc", "b.sfc", "sub/c.sfc"): open(f"{fd}/snes/{n}", "wb").write(n.encode() * 50)

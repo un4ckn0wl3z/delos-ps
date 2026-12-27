@@ -43,11 +43,14 @@ func (t *Torrents) rtLocked() (*RTorrent, error) {
 	if e := envOr("DELOSPS_RTORRENT", ""); e != "" {
 		return &RTorrent{Endpoint: e}, nil
 	}
+	if t.s.ownRT.wanted() {
+		return t.s.ownRT.rt(), nil
+	}
 	if t.endpoint == "" && time.Since(t.looked) > 5*time.Minute {
 		t.endpoint, t.looked = DetectRTorrent(), time.Now()
 	}
 	if t.endpoint == "" {
-		return nil, errors.New("rtorrent was not found; set its address in the settings")
+		return nil, errors.New("no rtorrent was found; see Admin → rtorrent")
 	}
 	return &RTorrent{Endpoint: t.endpoint}, nil
 }

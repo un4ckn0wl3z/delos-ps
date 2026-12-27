@@ -15,6 +15,7 @@ const char *const SYS_HOMEBREW_DIR = "/tmp/delos-ps-data/homebrew";
 const char *const SYS_DRIVES[] = { "/tmp/delos-ps-data", "/tmp/delos-ps-usb", NULL };
 const char *const SYS_APP_DIRS[] = { "/tmp/delos-ps-data/app", NULL };
 const char *const SYS_META_DIRS[] = { "/tmp/delos-ps-data/appmeta", NULL };
+const int SYS_IS_HOST = 1;
 const char *const SYS_GAMES_DIR = "/tmp";
 int sys_drive_there(const char *path) { (void)path; return 1; }
 

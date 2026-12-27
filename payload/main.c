@@ -311,8 +311,21 @@ static int item_id(req_t *q, char id[40]) {
     return -1;
 }
 
+/* http://<private IPv4>:<port>/f/<32 hex>/<name>.pkg: what the Windows app offers, and nothing else. */
+static int lan_file(const char *u) {
+    unsigned a, b, c, d, port;
+    int n = 0;
+    char id[33];
+    if (sscanf(u, "http://%3u.%3u.%3u.%3u:%5u/f/%32[0-9a-f]/%n", &a, &b, &c, &d, &port, id, &n) != 6 || !n || strlen(id) != 32) return 0;
+    if (a > 255 || b > 255 || c > 255 || d > 255 || !port || port > 65535) return 0;
+    if (!(a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || (a == 127 && SYS_IS_HOST))) return 0;
+    const char *name = u + n;
+    size_t len = strlen(name);
+    return len > 4 && len <= 84 && strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == len && !strcmp(name + len - 4, ".pkg");
+}
+
 /* Hands one package to the system. HTTP status; out is what to answer, *rc Sony's code (0 = taken). */
-static int install_item(const char *id, const char *route, char *out, size_t cap, int *rc) {
+static int install_item(const char *id, const char *route, const char *lan_url, const char *lan_title, char *out, size_t cap, int *rc) {
     *rc = -1;
     conf_t c;
     conf_get(&c);
@@ -334,6 +347,8 @@ static int install_item(const char *id, const char *route, char *out, size_t cap
         else if (!strncmp(c.server, "https://", 8)) snprintf(local, sizeof local, "http://%.247s", c.server + 8);
         else snprintf(local, sizeof local, "%.255s", c.server);
         base = local;
+    } else if (!strcmp(route, "lan") && lan_url && lan_file(lan_url)) {
+        base = "";
     } else {
         snprintf(out, cap, "unknown route");
         return 400;
@@ -350,7 +365,13 @@ static int install_item(const char *id, const char *route, char *out, size_t cap
     static link_t l; /* static, like url: the system may read these after the call returns */
     static char   url[URL_CAP + 300];
     int status = 200;
-    if (get_link(&c, id, route, &l, out, cap) != 0) {
+    int linked = 0;
+    if (lan_url) {
+        snprintf(l.title, sizeof l.title, "%s", lan_title);
+        snprintf(l.path, sizeof l.path, "%s", lan_url);
+        *l.title_id = 0;
+    } else linked = get_link(&c, id, route, &l, out, cap);
+    if (linked != 0) {
         app_log("install: %s", out);
         status = 502;
     } else {
@@ -369,7 +390,7 @@ static void install(req_t *q) {
     int rc;
     if (item_id(q, id) != 0) return;
     if (form(q->body, "route", route, sizeof route) != 1) { reply_text(q, 400, "bad request"); return; }
-    int status = install_item(id, route, out, sizeof out, &rc);
+    int status = install_item(id, route, NULL, NULL, out, sizeof out, &rc);
     if (status == 200) reply(q, 200, "application/json", out, strlen(out));
     else reply_text(q, status, out);
 }
@@ -388,7 +409,8 @@ static void form_text(char *out, size_t cap, const char *s) {
 }
 
 /* Asks the server in a long poll, telling it what is installed and how much room there is.
- * The only order there is, is to install a package from that server. */
+ * The only order there is, is to install a package: from that server, or by the route "lan"
+ * from the user's PC on this network, whose address the server passes on. */
 static void *remote_main(void *arg) {
     (void)arg;
     int told = 0;
@@ -396,17 +418,18 @@ static void *remote_main(void *arg) {
         conf_t c;
         conf_get(&c);
         if (!*c.server || !*c.key) { sleep(3); continue; }
-        char h[256], err[256] = "", ans[256];
+        char h[256], err[256] = "", ans[1024], ip[64] = "";
         auth_header(&c, h, sizeof h);
         char *have = titles_text(60);
-        size_t cap = (have ? strlen(have) : 0) + 128;
+        size_t cap = (have ? strlen(have) : 0) + 256;
+        if (sys_lan_ip(ip, sizeof ip) != 0) *ip = 0;
         char *body = malloc(cap);
         reply_t r;
         client_t *up = NULL;
         size_t n = 0;
         int k;
         if (body) {
-            snprintf(body, cap, "v=" APP_VERSION "&free=%lld&remote=%d&have=%s", sys_free_bytes(SYS_GAMES_DIR), c.remote, have ? have : "");
+            snprintf(body, cap, "v=" APP_VERSION "&free=%lld&remote=%d&lan=%s&have=%s", sys_free_bytes(SYS_GAMES_DIR), c.remote, ip, have ? have : "");
             up = client_open("POST", c.server, "/api/console/poll", h, body, &c, &r, err, sizeof err);
         }
         free(have);
@@ -421,15 +444,17 @@ static void *remote_main(void *arg) {
             continue;
         }
         told = 0;
-        char order[40], id[40], route[8];
+        char order[40], id[40], route[8], url[256] = "", title[128] = "";
         if (r.status != 200) continue;
-        if (sscanf(ans, "%39[0-9a-f]\n%39[0-9a-f]\n%7[a-z]", order, id, route) != 3) { sleep(5); continue; }
+        int lines = sscanf(ans, "%39[0-9a-f]\n%39[0-9a-f]\n%7[a-z]\n%255[^\n]\n%127[^\n]", order, id, route, url, title);
+        int lan = lines >= 3 && !strcmp(route, "lan");
+        if (lines < (lan ? 5 : 3)) { sleep(5); continue; }
         if (!c.remote) continue;
-        app_log("orders: the server's page asks to install %s by %s", id, route);
+        app_log("orders: the server's page asks to install %s by %s%s%s", id, route, lan ? " " : "", lan ? url : "");
         char out[256], text[800], done[1000];
-        int rc = -1, status = install_item(id, route, out, sizeof out, &rc);
+        int rc = -1, status = install_item(id, route, lan ? url : NULL, title, out, sizeof out, &rc);
         if (status == 200 && rc != 0) snprintf(out, sizeof out, "the console refused (0x%08x)", (unsigned)rc);
-        if (status == 200 && rc == 0) sys_notify("Delos PS\nAn install was started from the server's page");
+        if (status == 200 && rc == 0) sys_notify("Delos PS\nAn install was started from your PC or the server's page");
         form_text(text, sizeof text, status == 200 && rc == 0 ? "" : out);
         snprintf(done, sizeof done, "id=%s&ok=%d&text=%s", order, status == 200 && rc == 0, text);
         client_close(client_open("POST", c.server, "/api/console/done", h, done, &c, &r, err, sizeof err));

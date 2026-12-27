@@ -21,6 +21,7 @@ const char *const SYS_DRIVES[] = { "/data", "/mnt/usb0", "/mnt/usb1", "/mnt/usb2
 
 const char *const SYS_APP_DIRS[] = { "/user/app", "/mnt/ext0/user/app", "/mnt/ext1/user/app", NULL };
 const char *const SYS_META_DIRS[] = { "/system_data/priv/appmeta", "/system_data/priv/appmeta/external", "/user/appmeta", "/user/appmeta/external", NULL };
+const int SYS_IS_HOST = 0;
 const char *const SYS_GAMES_DIR = "/user";
 
 /* A drive that isn't plugged in leaves an empty folder on the device above it. */

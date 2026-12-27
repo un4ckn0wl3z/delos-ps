@@ -127,7 +127,7 @@ func (it *Item) routeOK(route string) bool {
 	case "app", "rom":
 		return route == "copy"
 	}
-	return route == "http" || route == "https" || route == "proxy"
+	return route == "http" || route == "https" || route == "proxy" || route == "pc" // pc: to the Windows app, which passes it on
 }
 
 // serveApp answers for an app folder: /files lists it ("size mtime path" lines),

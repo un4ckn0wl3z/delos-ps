@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,7 +155,7 @@ func (s *Server) validToken(tok string) (user string, admin, ok bool) {
 
 // auth takes a browser session, or a console's own key ("Authorization: Bearer ps_…").
 // A console is never an admin, whoever it belongs to.
-func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, "ps_") }
+func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, "ps_ pc_") }
 
 // sessionOnly: people signed in on the web page, no keys.
 func (s *Server) sessionOnly(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, "") }
@@ -169,6 +170,9 @@ func (s *Server) keyOnly(h http.HandlerFunc) http.HandlerFunc {
 		h(w, r)
 	})
 }
+
+// pcToo: the web page, or the key of the Windows app ("pc_…").
+func (s *Server) pcToo(h http.HandlerFunc) http.HandlerFunc { return s.authAs(h, "pc_") }
 
 // browserToo: the web page, or the key of a browser's extension or userscript ("br_…"),
 // which opens nothing but this. Only for users who may add downloads.
@@ -195,7 +199,7 @@ func (s *Server) authAs(h http.HandlerFunc, keys string) http.HandlerFunc {
 			if user, ok = s.devices.User(key, r.UserAgent()); !ok {
 				s.guess.wrong(from)
 			}
-			ok = ok && keys != "" && strings.HasPrefix(key, keys) && s.users.Exists(user)
+			ok = ok && slices.Contains(strings.Fields(keys), key[:min(3, len(key))]) && s.users.Exists(user)
 		} else {
 			for _, c := range r.Cookies() {
 				if (c.Name == cookieName || c.Name == cookieNameHTTP) && !ok {

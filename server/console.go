@@ -2,13 +2,17 @@ package main
 
 // What a console tells about itself, and orders for it. The payload asks for orders in a
 // long poll, so the console needs no open port. The only order there is, is to install a
-// package its own user can see: nothing here runs a payload or writes a file.
+// package its own user can see: nothing here runs a payload or writes a file. The package
+// comes from this server or, by the route "lan", from the user's PC on the console's own
+// network, where the Windows app hands it on.
 
 import (
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,21 +28,22 @@ const (
 )
 
 type Order struct {
-	ID     string `json:"id"`
-	Item   string `json:"item"`
-	Title  string `json:"title"`
-	Kind   string `json:"kind"`
-	Route  string `json:"route"`
-	State  string `json:"state"` // waiting taken done failed expired
-	Note   string `json:"note"`
-	T      int64  `json:"t"`
-	byUser string
+	ID    string `json:"id"`
+	Item  string `json:"item"`
+	Title string `json:"title"`
+	Kind  string `json:"kind"`
+	Route string `json:"route"`
+	State string `json:"state"` // waiting taken done failed expired
+	Note  string `json:"note"`
+	T     int64  `json:"t"`
+	url   string // route lan
 }
 
 type consoleState struct {
 	Version string            `json:"version"`
 	Free    int64             `json:"free"` // -1 = not known
 	Remote  bool              `json:"remote"`
+	LAN     string            `json:"lan"`  // its address at home, from 0.7 on
 	Have    map[string]string `json:"have"` // title ID → version, "" = not known
 	Online  bool              `json:"online"`
 	Orders  []*Order          `json:"orders"`
@@ -104,6 +109,19 @@ func (c *Consoles) forget(id string) {
 	c.mu.Unlock()
 }
 
+var lanPathRe = regexp.MustCompile(`^/f/[0-9a-f]{32}/[A-Za-z0-9._-]{1,80}\.pkg$`)
+
+func lanIP(s string) bool {
+	ip, err := netip.ParseAddr(s)
+	return err == nil && ip.Is4() && (ip.IsPrivate() || ip.IsLoopback() && envOr("DELOSPS_DOWNLOAD_LAN", "") == "1") // env: tests
+}
+
+// lanURL: a file the Windows app offers, and nothing else.
+func lanURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "http" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Port() != "" && lanIP(u.Hostname()) && lanPathRe.MatchString(u.EscapedPath()) && len(s) < 200
+}
+
 var haveRe = regexp.MustCompile(`^([A-Z]{4}[0-9]{5}):([0-9.]{0,16})$`)
 
 func deviceOf(r *http.Request) string {
@@ -133,6 +151,9 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 		c.mu.Lock()
 		x := c.get(id)
 		x.Version, x.Free, x.Remote, x.Have, x.seen = clip(r.FormValue("v"), 20), free, r.FormValue("remote") == "1", have, time.Now()
+		if x.LAN = r.FormValue("lan"); !lanIP(x.LAN) {
+			x.LAN = ""
+		}
 		wake := x.wake
 		c.mu.Unlock()
 		end := time.After(pollFor)
@@ -151,6 +172,9 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 			if o != nil {
 				o.State, o.Note = "taken", ""
 				line := fmt.Sprintf("%s\n%s\n%s\n", o.ID, o.Item, o.Route)
+				if o.Route == "lan" {
+					line += o.url + "\n" + clip(strings.Join(strings.Fields(o.Title), " "), 100) + "\n"
+				}
 				c.mu.Unlock()
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				fmt.Fprint(w, line)
@@ -184,8 +208,8 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	// {item, route}: the console's own user only, for what that user may see.
-	mux.HandleFunc("POST /api/devices/{id}/install", s.sessionOnly(func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Item, Route string }
+	mux.HandleFunc("POST /api/devices/{id}/install", s.pcToo(func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Item, Route, URL string }
 		if !decodeJSON(w, r, &b) {
 			return
 		}
@@ -200,10 +224,16 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 			httpErr(w, 404, "no such package")
 			return
 		}
-		if !it.routeOK(b.Route) || b.Route == "copy" || b.Route == "send" {
+		if b.Route == "lan" && it.routeOK("pc") {
+			if !lanURL(b.URL) {
+				httpErr(w, 400, "that is not an address on your own network")
+				return
+			}
+		} else if !it.routeOK(b.Route) || b.Route == "copy" || b.Route == "send" || b.Route == "pc" {
 			httpErr(w, 400, "only packages can be sent to a console from here")
 			return
 		}
+		order := ""
 		err := func() error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -214,12 +244,17 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 			case !x.Remote:
 				return errors.New("installing from here is switched off on " + dev.Name)
 			}
+			if b.Route == "lan" && x.LAN == "" {
+				return errors.New("the payload on " + dev.Name + " is older than 0.7")
+			}
 			for _, o := range x.Orders {
 				if o.Item == it.ID && o.State == "waiting" {
+					o.Route, o.url, order = b.Route, b.URL, o.ID
 					return nil
 				}
 			}
-			x.Orders = append(x.Orders, &Order{ID: randHex(6), Item: it.ID, Title: it.Title, Kind: it.Kind, Route: b.Route, State: "waiting", T: time.Now().Unix()})
+			order = randHex(6)
+			x.Orders = append(x.Orders, &Order{ID: order, url: b.URL, Item: it.ID, Title: it.Title, Kind: it.Kind, Route: b.Route, State: "waiting", T: time.Now().Unix()})
 			select {
 			case x.wake <- struct{}{}:
 			default:
@@ -230,7 +265,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 			httpErr(w, 409, err.Error())
 			return
 		}
-		log.Printf("install: %s sent %s to %s from the web page (%s)", userOf(r), it.File, dev.Name, clientAddr(r))
-		writeJSON(w, 200, map[string]any{"ok": true, "name": dev.Name})
+		log.Printf("install: %s sent %s to %s by %s (%s)", userOf(r), it.File, dev.Name, b.Route, clientAddr(r))
+		writeJSON(w, 200, map[string]any{"ok": true, "name": dev.Name, "order": order})
 	}))
 }

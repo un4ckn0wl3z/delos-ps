@@ -93,6 +93,7 @@ extern const char *const SYS_HOMEBREW_DIR;
 extern const char *const SYS_DRIVES[]; /* NULL-ended */
 extern const char *const SYS_APP_DIRS[];  /* installed games; NULL-ended, like the next */
 extern const char *const SYS_META_DIRS[]; /* what the system knows about them */
+extern const int SYS_IS_HOST;            /* the test build on a PC */
 extern const char *const SYS_GAMES_DIR;   /* on the drive games go to */
 int  sys_drive_there(const char *path);
 int  sys_elf_port(void);

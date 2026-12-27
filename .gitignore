@@ -6,3 +6,4 @@ server/delos-ps-server*
 server/server
 dist/
 __pycache__/
+/pc/target/

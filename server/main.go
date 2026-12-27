@@ -49,6 +49,7 @@ type Server struct {
 	checker   *Checker
 	notifier  *Notifier
 	consoles  *Consoles
+	ownRT     *OwnRT
 	tls       *TLSManager
 	updater   *Updater
 	logs      *LogBook
@@ -91,6 +92,7 @@ func main() {
 	go s.notifier.Loop()
 	go s.notifier.watchTorrents()
 	go s.unpacker.Loop()
+	go s.ownRT.Loop()
 	go s.checker.Loop()
 	s.downloads.pump()
 	go s.rescanLoop()
@@ -153,6 +155,7 @@ func newServer(cfg Config) (*Server, error) {
 		xfers: Transfers{m: map[string]*Transfer{}}, history: NewHistory(cfg.DataDir), logs: logs}
 	logs.SetKeep(s.logKeepDays)
 	s.torrents = &Torrents{s: s}
+	s.ownRT = &OwnRT{s: s, dir: filepath.Join(cfg.DataDir, "rtorrent")}
 	s.notifier = NewNotifier(s)
 	s.trash = NewTrash(cfg.DataDir)
 	s.unpacker = NewUnpacker(s)
@@ -299,6 +302,7 @@ func (s *Server) routes() http.Handler {
 	s.checkRoutes(mux)
 	s.notifyRoutes(mux)
 	s.consoleRoutes(mux)
+	s.rtSetupRoutes(mux)
 	s.adminRoutes(mux)
 	s.logRoutes(mux)
 	s.tlsRoutes(mux)

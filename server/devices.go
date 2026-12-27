@@ -4,7 +4,8 @@ package main
 // six-digit code, a signed-in user types that code on the web page, and the console
 // gets a key of its own, which the user or an admin can take away at any time.
 // Browsers that send downloads here (extension, userscript) pair the same way; their
-// keys start with br_ and only open the downloads.
+// keys start with br_ and only open the downloads. The Windows app does too: its pc_ keys
+// open the library, and may send its own packages to a console of the same user.
 
 import (
 	"crypto/rand"
@@ -30,7 +31,7 @@ type Device struct {
 	Created  int64  `json:"created"`
 	LastSeen int64  `json:"lastSeen"`
 	Agent    string `json:"agent"`
-	Kind     string `json:"kind,omitempty"` // "" a console, "browser"
+	Kind     string `json:"kind,omitempty"` // "" a console, "browser", "pc" the Windows app
 }
 
 type pairing struct {
@@ -174,15 +175,11 @@ func (d *Devices) approve(code, user, kind string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, p := range d.pairs {
-		if p.code != code || p.kind != kind || p.key != "" || time.Now().After(p.until) {
+		if p.code != code || p.kind != kind && !(kind == "" && p.kind == "pc") || p.key != "" || time.Now().After(p.until) {
 			continue
 		}
-		x := &Device{ID: randHex(6), Name: p.name, User: user, Created: time.Now().Unix(), Kind: kind}
-		prefix := "ps_"
-		if kind != "" {
-			prefix = "br_"
-		}
-		key := prefix + x.ID + "_" + randHex(24)
+		x := &Device{ID: randHex(6), Name: p.name, User: user, Created: time.Now().Unix(), Kind: p.kind}
+		key := map[string]string{"": "ps_", "browser": "br_", "pc": "pc_"}[p.kind] + x.ID + "_" + randHex(24)
 		x.Hash = hashKey(key)
 		d.m[x.ID] = x
 		if err := writeJSONFile(d.file, d.m); err != nil {
@@ -201,11 +198,11 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		name := clip(strings.Join(strings.Fields(r.FormValue("name")), " "), 40)
 		kind := ""
-		if r.FormValue("kind") == "browser" {
-			kind = "browser"
+		if k := r.FormValue("kind"); k == "browser" || k == "pc" {
+			kind = k
 		}
 		if name == "" {
-			name = map[string]string{"": "PS5", "browser": "Browser"}[kind]
+			name = map[string]string{"": "PS5", "browser": "Browser", "pc": "PC"}[kind]
 		}
 		p, err := s.devices.startPair(name, clientAddr(r), kind)
 		if err != nil {
@@ -277,10 +274,13 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 
 // Name of the console a key belongs to.
 func (d *Devices) Name(key string) string {
-	id, _, _ := strings.Cut(strings.TrimPrefix(key, "ps_"), "_")
+	p := strings.SplitN(key, "_", 3)
+	if len(p) != 3 {
+		return ""
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if x := d.m[id]; x != nil {
+	if x := d.m[p[1]]; x != nil {
 		return x.Name
 	}
 	return ""

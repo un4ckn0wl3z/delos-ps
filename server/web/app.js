@@ -197,11 +197,11 @@ async function consolesPage(box) {
   const code = el('input', { class: 'code', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7, required: true, 'aria-label': 'Code from the console' }), list = el('div');
   const load = async () => {
     const d = (await api('api/devices')).devices.filter(x => x.kind !== 'browser');
-    list.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name + ' ', x.state && x.state.online && el('span', { class: 'badge' }, 'online'), x.state && el('div', { class: 'small dim' }, ['payload ' + x.state.version, x.state.free >= 0 && size(x.state.free) + ' free', Object.keys(x.state.have).length + ' games installed', !x.state.remote && 'installs from here are off'].filter(Boolean).join(' · ')),
+    list.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name + ' ', x.kind === 'pc' && el('span', { class: 'badge' }, 'Windows app'), x.state && x.state.online && el('span', { class: 'badge' }, 'online'), x.state && el('div', { class: 'small dim' }, ['payload ' + x.state.version, x.state.free >= 0 && size(x.state.free) + ' free', Object.keys(x.state.have).length + ' games installed', !x.state.remote && 'installs from here are off'].filter(Boolean).join(' · ')),
       x.state && x.state.orders.slice(0, 5).map(o => el('div', { class: 'small ' + (o.state === 'failed' || o.state === 'expired' ? 'bad' : 'dim') }, o.title + ': ' + ({ waiting: 'waiting for the console', taken: 'on its way to the installer', done: 'handed to the installer, see Activity', failed: 'not installed', expired: 'not sent' })[o.state] + (o.note ? ', ' + o.note : '') + ' · ' + when(o.t))), el('div', { class: 'small dim' }, 'Paired ' + when(x.created) + ' · last seen ' + when(x.lastSeen))),
       el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Remove ' + x.name + '? It has to pair again to use the library.')) return; await api('api/devices/' + x.id, undefined, 'DELETE'); await load(); }) }, 'Remove')))) : el('p', { class: 'empty' }, 'No console yet.'));
   };
-  box.append(el('section', {}, el('h2', {}, 'Pair a console'), el('p', { class: 'dim' }, 'Send the delos-ps payload to the console, open its page, enter this server\'s address and press Pair. Type the code it shows here.'),
+  box.append(el('section', {}, el('h2', {}, 'Pair a console or the Windows app'), el('p', { class: 'dim' }, 'Send the delos-ps payload to the console, open its page, enter this server\'s address and press Pair. Type the code it shows here.'),
     el('form', { class: 'row', onsubmit: act(async () => { const r = await api('api/devices', { code: code.value }); code.value = ''; await load(); return r; }, r => r.name + ' is paired.') }, code, el('button', { type: 'submit', class: 'primary' }, 'Pair'))),
     el('section', {}, el('h2', {}, 'Your consoles'), list));
   await load(); every(5000, load);
@@ -391,6 +391,26 @@ async function adminPage(box) {
     el('p', {}, chk('autoUpdate', 'Install updates by itself when nothing is downloading'), chk('backgrounds', 'Show the packages\' large background pictures'), chk('logRequests', 'Log each download request a console makes'), chk('unpack', 'Unpack .zip, .rar and .7z after downloading (not in ROM libraries)'), chk('unpackDelete', 'Then delete the archive'), chk('checkNew', 'Check packages for damage after downloading')), el('button', { type: 'submit', class: 'primary' }, 'Save'))));
 
   const gi = el('input', { value: S.igdbId, autocomplete: 'off', spellcheck: false }), gs = el('input', { type: 'password', autocomplete: 'off', placeholder: S.igdbSet ? 'saved' : '' }), ra = el('input', { type: 'checkbox', checked: S.romArt });
+  const rtBox = el('div', {}, el('p', { class: 'dim' }, 'Looking…'));
+  const rtDo = (action, ask, done) => act(async () => { if (ask && !confirm(ask)) return; rtBox.append(el('p', { class: 'dim' }, action === 'setup' ? 'Downloading and starting it…' : 'One moment…')); try { await api('api/admin/rtorrent', { action }); if (done) toast(done); } finally { await rtShow(); } });
+  const rtShow = async again => {
+    const d = await api('api/admin/rtorrent' + (again ? '?again=1' : ''));
+    const setup = 'Set up a small rtorrent here? Version ' + d.ownVersion + ' (jesec/rtorrent) is downloaded from GitHub, checked against a known checksum and run as your user, without root. Check first that your provider lets you run one of your own.';
+    const button = !d.cannot && !d.own && el('button', { class: 'primary', onclick: rtDo('setup', setup, 'rtorrent is running.') }, 'Set it up for me');
+    rtBox.replaceChildren(...[
+      d.state === 'ok' && el('p', {}, el('span', { class: 'good' }, 'Connected'), ' to rtorrent ' + d.version + (d.torrents !== undefined ? ' · ' + d.torrents + (d.torrents === 1 ? ' torrent' : ' torrents') : ''), el('span', { class: 'dim' }, ' · ' + (d.ownRunning ? 'set up by Delos PS' : d.address))),
+      d.state === 'off' && el('p', { class: 'dim' }, 'Switched off: the address under Settings is “off”. Empty it to look for one.'),
+      d.state === 'silent' && el('p', { class: 'warn' }, d.own ? 'The rtorrent set up here is not running.' : 'Nothing answers at ' + d.address + ' (' + d.error + ').'),
+      d.state === 'missing' && el('p', { class: 'warn' }, 'No running rtorrent was found. Without one, http downloads work, magnets and .torrent files don\'t.'),
+      !d.own && (d.state === 'missing' || d.state === 'silent') && el('ol', { class: 'dim', style: 'padding-left:20px' },
+        d.program ? el('li', {}, 'The program is there (' + d.program + ') but seems not to run. Start it from your provider\'s panel, or in a screen: ', el('code', {}, 'screen -dmS rtorrent rtorrent')) : el('li', {}, 'Most seedboxes have rtorrent or ruTorrent in the provider\'s panel, under installers or apps. Install or start it there, then press Look again.'),
+        el('li', {}, 'It has to open a socket. If it runs but isn\'t found, add this to ', el('code', {}, '~/.rtorrent.rc'), ' and restart it: ', el('code', {}, 'network.scgi.open_local = ~/.rtorrent/rpc.sock'), '. Or enter its address under Settings.'),
+        el('li', {}, d.cannot ? 'Delos PS can\'t set one up here: ' + d.cannot + '.' : 'Or have Delos PS set up one of its own, without root.')),
+      el('div', { class: 'row' }, d.state !== 'ok' && d.state !== 'off' && button, el('button', { onclick: act(() => rtShow(true)) }, 'Look again'), d.own && !d.ownRunning && el('button', { class: 'primary', onclick: rtDo('start', '', 'rtorrent is running.') }, 'Start'), d.ownRunning && el('button', { onclick: rtDo('stop', 'Stop rtorrent? Downloads and seeding stop.') }, 'Stop'),
+        d.own && el('button', { class: 'danger', onclick: rtDo('remove', 'Remove the rtorrent that Delos PS set up? The files and its list of torrents stay.') }, 'Remove'))].filter(Boolean));
+  };
+  box.append(el('section', {}, el('h2', {}, 'rtorrent'), rtBox)); rtShow().catch(e => { rtBox.textContent = e.message; });
+
   const secret = (set, ph) => el('input', { type: 'password', autocomplete: 'off', placeholder: set ? 'saved' : ph });
   const dh = secret(S.discordSet, 'https://discord.com/api/webhooks/…'), tt = secret(S.telegramSet, '123456:ABC…'), tc = el('input', { value: S.telegramChat, placeholder: '123456789 or @channel', autocomplete: 'off' }), nd = el('input', { type: 'checkbox', checked: S.notifyDone }), np = el('input', { type: 'checkbox', checked: S.notifyProblems });
   box.append(el('section', {}, el('h2', {}, 'Notifications'), el('p', { class: 'dim' }, 'Discord: in a channel\'s settings, Integrations → Webhooks → New webhook, copy its address. Telegram: make a bot with @BotFather, send it a message, and enter its token and your chat\'s number.'),
