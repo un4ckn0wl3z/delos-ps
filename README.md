@@ -1,27 +1,96 @@
-# Delos PS
+<p align="center"><img src="docs/images/banner.png" alt="Delos PS" width="100%"></p>
 
-**English** · [ภาษาไทย](README.th.md)
+<p align="center"><b>English</b> · <a href="README.th.md">ภาษาไทย</a></p>
 
-Your own PS4 and PS5 packages on a seedbox, installed on your console over the network. A sibling of [Delos](https://github.com/un4ckn0wl3z/delos), sharing its users, HTTPS, rtorrent, log and update code.
+Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
+> [!WARNING]
 > **Proof of concept (0.1).** The server and the payload are tested together on Linux. The payload has not run on a real PS5 yet.
 
-For packages you made from games you own, and homebrew. The console must already be able to run them (jailbreak and kstuff); this project does neither.
+It is meant for packages you made from games you own, and for homebrew. The console must already be able to run them (jailbreak and kstuff). This project does neither.
 
-- **Server** (`server/`, Go, one file): reads names, covers and versions out of `.pkg` files, users with their own libraries, consoles paired by code, torrents through your rtorrent, HTTPS with Let's Encrypt, history, logs, self-update.
-- **Payload** (`payload/`, C, `delos-ps.elf`): a page on the console at port 9777 that lists the library and hands a package to the system's own installer. No copy is staged first.
+## How it works
 
-## Start
+<img src="docs/images/how-it-works.en.svg" alt="A phone pairs the server with the payload and picks a game. The payload's proxy or the server itself feeds the PS5's system installer." width="100%">
 
-1. **Server**, on the seedbox (after the first release):
-   `curl -fsSL https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/deploy/install.sh | PKG_ROOT=~/torrents/rtorrent bash`
-   With a file you built or downloaded: copy it and `deploy/install.sh` there, then `BINARY=./delos-ps-server-linux-amd64 PKG_ROOT=… bash install.sh`.
-2. **Payload**: jailbreak, load kstuff, then send `delos-ps.elf` to the ELF loader: `nc -w 5 <PS5 IP> 9021 < delos-ps.elf`. A notification shows the page's address.
-3. Open it on a phone, enter the server's address, press **Pair**, and type the code on the server's page under **Consoles**.
+- **Server** (`server/`, Go, a single file) runs on the seedbox.
+- **Payload** (`payload/`, C, `delos-ps.elf`) runs on the PS5. It shows a page on port 9777 and hands the package to the system's own installer, so no copy is stored first.
 
-## The three routes
+## Screenshots
 
-| Route | Who downloads | |
+The games shown are made up.
+
+**The library.** Names, covers and versions are read from the `.pkg` files.
+
+<img src="docs/images/server-library.png" alt="Library page with six game covers" width="100%">
+
+**On the console.** Open the payload's page from a phone, pair it once, then pick a game.
+
+<p align="center">
+  <img src="docs/images/payload-pair.png" alt="Payload page showing a six-digit pairing code" width="40%">
+  &nbsp;
+  <img src="docs/images/payload-games.png" alt="Payload page with a download in progress and games to install" width="40%">
+</p>
+
+**Activity.** What is downloading now, and what was installed before.
+
+<img src="docs/images/server-activity.png" alt="Activity page with a download in progress" width="100%">
+
+**Admin.** Libraries, users, settings, HTTPS and updates.
+
+<img src="docs/images/server-admin.png" alt="Admin page" width="100%">
+
+## Features
+
+| | |
+|---|---|
+| Library | several folders; each user sees all or some of them; games grouped with their updates and add-ons; half-downloaded files are flagged |
+| Consoles | paired with a six-digit code; each has its own key that you can remove |
+| Installs | progress, history, signed links that expire |
+| Torrents | add a magnet or `.torrent` through your rtorrent |
+| HTTPS | on the same port as http; Let's Encrypt through Cloudflare DNS |
+| Upkeep | logs, restart from the web page, self-update from GitHub releases |
+
+## Install
+
+### 1. Server
+
+On the seedbox, once there is a release:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/un4ckn0wl3z/delos-ps/main/deploy/install.sh \
+  | PKG_ROOT=~/torrents/rtorrent bash
+```
+
+With a server file you already have, copy it and `deploy/install.sh` to the seedbox:
+
+```bash
+BINARY=./delos-ps-server-linux-amd64 PKG_ROOT=~/torrents/rtorrent bash install.sh
+```
+
+It prints the address and the admin's password. No root is needed.
+
+### 2. Payload
+
+Jailbreak the console, load kstuff, then send the payload to the ELF loader:
+
+```bash
+nc -w 5 <PS5 IP> 9021 < delos-ps.elf
+```
+
+A notification on the PS5 shows the page's address.
+
+### 3. Pair
+
+1. Open `http://<PS5 IP>:9777` on a phone.
+2. Enter the server's address and press **Pair with the server**.
+3. Type the code on the server's page, under **Consoles**.
+
+<img src="docs/images/server-consoles.png" alt="Consoles page with the pairing code typed in" width="100%">
+
+## The three ways to download
+
+| Way | Who downloads | Notes |
 |---|---|---|
 | proxy | the payload, over its own TLS | resumes by itself; the payload must keep running |
 | http | the system, straight from the server | not encrypted; the link opens that one file only |
@@ -29,16 +98,29 @@ For packages you made from games you own, and homebrew. The console must already
 
 ## Good to know
 
-- **Already running Delos with Let's Encrypt on the same host name?** Use its certificate: add `DELOSPS_TLS_CERT='<Delos data>/tls/acme.crt'` and `DELOSPS_TLS_KEY='<Delos data>/tls/acme.key'` to `~/delos-ps/delos-ps.env` and run `run.sh restart`. Renewals are picked up by themselves.
-- Installing a game that is already there removes the installed copy and its updates first. The page asks.
-- The payload changes only its own process's rights (root, the install service's identity). It does not patch the kernel.
+- Installing a game that is already there removes the installed copy and its updates first. The page asks before it does.
 - The payload's page has no password: anyone on your home network can use it.
-- Files stay where they are. Nothing here deletes a package.
+- The payload changes only its own process's rights (root, the install service's identity). It does not patch the kernel.
+- Delos PS never deletes a package.
+- **Already running Delos with Let's Encrypt on the same host name?** Use its certificate: add these lines to `~/delos-ps/delos-ps.env`, then run `~/delos-ps/run.sh restart`. Renewals are picked up by themselves.
+  ```bash
+  DELOSPS_TLS_CERT='<Delos data>/tls/acme.crt'
+  DELOSPS_TLS_KEY='<Delos data>/tls/acme.key'
+  ```
 
 ## Build
 
-`cd server && go build` · `cd payload && ./get-deps.sh && make PS5_PAYLOAD_SDK=…` (an SDK new enough for 14.42) · `python3 tests/e2e.py`
+```bash
+cd server && go build
+cd payload && ./get-deps.sh && make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+python3 tests/e2e.py
+```
+
+Firmware 14.42 needs an SDK built from its `main` branch, at commit `dfcd88c` or later.
 
 ## Thanks
 
-[ps5-payload-dev](https://github.com/ps5-payload-dev/sdk) (the SDK, GPL-3.0-or-later, linked into the payload), [LightningMods](https://github.com/etaHEN/etaHEN) for the install write-up, [ps5upload](https://github.com/phantomptr/ps5upload) for what the installer reads past its known fields and for PS5 package notes, [mbedTLS](https://github.com/Mbed-TLS/mbedtls).
+- [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk): the SDK (GPL-3.0-or-later, linked into the payload)
+- [etaHEN](https://github.com/etaHEN/etaHEN), LightningMods: the write-up on installing packages
+- [ps5upload](https://github.com/phantomptr/ps5upload): what the installer reads past its known fields, and notes on PS5 packages
+- [mbedTLS](https://github.com/Mbed-TLS/mbedtls)
