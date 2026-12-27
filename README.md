@@ -16,7 +16,7 @@ Host your own PS4 and PS5 packages on a seedbox and install them on your console
 > |---|---|
 > | Payload, pairing, library | works |
 > | Installing a PS5 package over http | works |
-> | Proxy | downloads, but was slow in 0.2.0; the fix in 0.2.1 has not been tried on a console yet |
+> | Proxy | works; 12 to 17 MB/s from a distant seedbox with several connections (0.5 or later), about 1 MB/s before that |
 > | ROMs, https, **Run** and **Copy** for homebrew, PS4 packages, updates and add-ons | tested on Linux only |
 
 It is meant for packages you made from games you own, and for homebrew: packages, payloads and app folders. The console must already be able to run them (jailbreak and kstuff). This project does neither.
