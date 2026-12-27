@@ -98,6 +98,13 @@ func (t *Transfers) add(x *Transfer, off, n int64) {
 	x.cover(off, off+n)
 }
 
+// finish: the console says it has the whole thing (files it already had weren't sent).
+func (t *Transfers) finish(x *Transfer) {
+	t.mu.Lock()
+	x.cover(0, x.Size)
+	t.mu.Unlock()
+}
+
 // cover merges [a,b) into the sorted, disjoint spans.
 func (x *Transfer) cover(a, b int64) {
 	i := sort.Search(len(x.spans), func(i int) bool { return x.spans[i].b >= a })

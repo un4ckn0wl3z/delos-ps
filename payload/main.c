@@ -126,7 +126,7 @@ static int form(const char *s, const char *name, char *out, size_t cap) {
 
 static int only(const char *s, const char *set) { return *s && s[strspn(s, set)] == 0; }
 
-static size_t json_str(char *out, size_t cap, const char *s) {
+size_t json_str(char *out, size_t cap, const char *s) {
     size_t o = 0;
     for (; *s && o + 8 < cap; s++) {
         unsigned char c = (unsigned char)*s;
@@ -257,13 +257,56 @@ static void *init_worker(void *arg) {
     return NULL;
 }
 
-static void install(req_t *q) {
-    char id[40], route[8], body[128], h[256], err[256] = "";
-    if (form(q->body, "id", id, sizeof id) != 1 || !only(id, "0123456789abcdef") ||
-        form(q->body, "route", route, sizeof route) != 1) {
-        reply_text(q, 400, "bad request");
-        return;
+typedef struct {
+    char path[URL_CAP];
+    char title_id[80];
+    char title[256];
+} link_t;
+
+/* Asks the server for a link to an item. 0, or -1 with the reason in err. */
+static int get_link(const conf_t *c, const char *id, const char *how, link_t *l, char *err, size_t cap) {
+    char h[256], body[128], ans[2048];
+    auth_header(c, h, sizeof h);
+    snprintf(body, sizeof body, "id=%s&route=%s", id, how);
+    reply_t r;
+    size_t n = 0;
+    int k = 0;
+    client_t *up = client_open("POST", c->server, "/api/link", h, body, c, &r, err, cap);
+    if (!up) return -1;
+    while (n < sizeof ans - 1 && (k = client_read(up, ans + n, sizeof ans - 1 - n)) > 0) n += (size_t)k;
+    client_close(up);
+    ans[n] = 0;
+    if (k < 0 || r.status != 200) {
+        ans[strcspn(ans, "\r\n")] = 0;
+        snprintf(err, cap, "server: HTTP %d %.180s", r.status, ans);
+        return -1;
     }
+    /* path \n title id \n title \n */
+    char *line[3] = { ans, "", "" }, *p = ans;
+    for (int i = 0; i < 3 && p; i++) {
+        line[i] = p;
+        if ((p = strchr(p, '\n'))) *p++ = 0;
+    }
+    if (strncmp(line[0], "/dl/", 4) != 0 || strlen(line[0]) >= sizeof l->path || strlen(line[1]) >= sizeof l->title_id) {
+        snprintf(err, cap, "the server gave a link this payload cannot use");
+        return -1;
+    }
+    strcpy(l->path, line[0]);
+    strcpy(l->title_id, line[1]);
+    snprintf(l->title, sizeof l->title, "%s", *line[2] ? line[2] : "delos-ps");
+    return 0;
+}
+
+static int item_id(req_t *q, char id[40]) {
+    if (form(q->body, "id", id, 40) == 1 && only(id, "0123456789abcdef")) return 0;
+    reply_text(q, 400, "bad request");
+    return -1;
+}
+
+static void install(req_t *q) {
+    char id[40], route[8], err[256] = "";
+    if (item_id(q, id) != 0) return;
+    if (form(q->body, "route", route, sizeof route) != 1) { reply_text(q, 400, "bad request"); return; }
     conf_t c;
     conf_get(&c);
     const char *base;
@@ -276,13 +319,13 @@ static void install(req_t *q) {
         if (strncmp(base, "https://", 8)) { reply_text(q, 400, "the server address is not https"); return; }
     } else if (!strcmp(route, "http")) {
         /* The server answers http and https on the same port. */
-        if (*c.http_server) snprintf(local, sizeof local, "%.255s", c.http_server);
-        else if (!strncmp(c.server, "https://", 8)) snprintf(local, sizeof local, "http://%.247s", c.server + 8);
-        else snprintf(local, sizeof local, "%.255s", c.server);
         if (!strncmp(c.server, "https://", 8) && !*c.http_server && !strchr(c.server + 8, ':')) {
             reply_text(q, 400, "set the plain http address first");
             return;
         }
+        if (*c.http_server) snprintf(local, sizeof local, "%.255s", c.http_server);
+        else if (!strncmp(c.server, "https://", 8)) snprintf(local, sizeof local, "http://%.247s", c.server + 8);
+        else snprintf(local, sizeof local, "%.255s", c.server);
         base = local;
     } else {
         reply_text(q, 400, "unknown route");
@@ -297,52 +340,42 @@ static void install(req_t *q) {
         reply_text(q, 409, "another install is being handed over, try again in a moment");
         return;
     }
-
-    auth_header(&c, h, sizeof h);
-    snprintf(body, sizeof body, "id=%s&route=%s", id, route);
-    reply_t r;
-    char ans[2048];
-    size_t n = 0;
-    int k = -1;
-    client_t *up = client_open("POST", c.server, "/api/link", h, body, &c, &r, err, sizeof err);
-    if (up) {
-        while (n < sizeof ans - 1 && (k = client_read(up, ans + n, sizeof ans - 1 - n)) > 0) n += (size_t)k;
-        client_close(up);
-        ans[n] = 0;
-        if (k < 0 || r.status != 200) {
-            ans[strcspn(ans, "\r\n")] = 0;
-            snprintf(err, sizeof err, "server: HTTP %d %.180s", r.status, ans);
-            up = NULL;
-        }
-    }
-    if (!up) {
+    static link_t l; /* static, like url: the system may read these after the call returns */
+    static char   url[URL_CAP + 300];
+    if (get_link(&c, id, route, &l, err, sizeof err) != 0) {
         app_log("install: %s", err);
         reply_text(q, 502, err);
-        goto out;
+    } else {
+        snprintf(url, sizeof url, "%s%s", base, l.path);
+        app_log("install: %.200s (%s) route=%s", l.title, l.title_id, route);
+        int rc = sys_install(url, l.title);
+        app_log("install: rc=0x%08x", (unsigned)rc);
+        char out[128];
+        snprintf(out, sizeof out, "{\"ok\":%s,\"code\":\"0x%08x\"}", rc == 0 ? "true" : "false", (unsigned)rc);
+        reply(q, 200, "application/json", out, strlen(out));
     }
-
-    /* path \n title id \n title \n */
-    char *line[3] = { ans, "", "" };
-    char *p = ans;
-    for (int i = 0; i < 3 && p; i++) {
-        line[i] = p;
-        if ((p = strchr(p, '\n'))) *p++ = 0;
-    }
-    /* Static: the system may read these after the call returns. */
-    static char url[URL_CAP], name[256];
-    if (line[0][0] != '/' || (size_t)snprintf(url, sizeof url, "%s%s", base, line[0]) >= sizeof url) {
-        reply_text(q, 502, "the server gave a link this payload cannot use");
-        goto out;
-    }
-    snprintf(name, sizeof name, "%s", *line[2] ? line[2] : "delos-ps");
-    app_log("install: %.200s (%s) route=%s", name, line[1], route);
-    int rc = sys_install(url, name);
-    app_log("install: rc=0x%08x", (unsigned)rc);
-    char out[128];
-    snprintf(out, sizeof out, "{\"ok\":%s,\"code\":\"0x%08x\"}", rc == 0 ? "true" : "false", (unsigned)rc);
-    reply(q, 200, "application/json", out, strlen(out));
-out:
     pthread_mutex_unlock(&install_lock);
+}
+
+/* Payloads go to the ELF loader, app folders to the homebrew folder. */
+static void homebrew(req_t *q, int run) {
+    char id[40], err[256] = "";
+    if (item_id(q, id) != 0) return;
+    conf_t c;
+    conf_get(&c);
+    link_t l;
+    int rc = get_link(&c, id, run ? "send" : "copy", &l, err, sizeof err);
+    if (rc == 0) {
+        app_log("%s: %.200s", run ? "run" : "copy", l.title);
+        rc = run ? elf_send(c.server, l.path, &c, err, sizeof err)
+                 : copy_start(c.server, l.path, l.title_id, &c, err, sizeof err);
+    }
+    if (rc != 0) {
+        app_log("%s: %s", run ? "run" : "copy", err);
+        reply_text(q, 502, err);
+        return;
+    }
+    reply_text(q, 200, "ok");
 }
 
 /* ---------- pairing ---------- */
@@ -536,6 +569,11 @@ static void route(req_t *q) {
     if (get && !strcmp(p, "/api/state")) { state(q); return; }
     if (get && (!strcmp(p, "/api/library") || !strcmp(p, "/api/transfers"))) { pass_api(q, p); return; }
     if (get && !strncmp(p, "/api/icon/", 10) && only(p + 10, "0123456789abcdef")) { pass_api(q, p); return; }
+    if (get && !strcmp(p, "/api/copy")) {
+        char b[1024];
+        reply(q, 200, "application/json", b, copy_state(b, sizeof b));
+        return;
+    }
     if (get && !strcmp(p, "/api/log")) {
         char *b = malloc(48 * 1024);
         if (b) reply(q, 200, "text/plain; charset=utf-8", b, log_tail(b, 48 * 1024));
@@ -548,6 +586,9 @@ static void route(req_t *q) {
         if (header(q->head, "X-Delos", x, sizeof x) != 1) { reply_text(q, 403, "missing X-Delos header"); return; }
         if (!strcmp(p, "/api/config")) { save_config(q); return; }
         if (!strcmp(p, "/api/install")) { install(q); return; }
+        if (!strcmp(p, "/api/run")) { homebrew(q, 1); return; }
+        if (!strcmp(p, "/api/copy")) { homebrew(q, 0); return; }
+        if (!strcmp(p, "/api/copy/cancel")) { copy_cancel(); reply_text(q, 200, "ok"); return; }
         if (!strcmp(p, "/api/installed")) { installed(q); return; }
         if (!strcmp(p, "/api/pair/start")) { pair_start(q); return; }
         if (!strcmp(p, "/api/pair/poll")) { pair_poll(q); return; }

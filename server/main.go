@@ -240,6 +240,10 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	items, _, at := s.libs.Snapshot()
 	coming := s.torrents.incomplete()
 	pics := s.settings.Get().Backgrounds
+	brew := map[string]bool{}
+	for _, l := range s.libs.List() {
+		brew[l.ID] = l.Homebrew
+	}
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
 		if !s.users.Sees(userOf(r), it.Library) {
@@ -247,8 +251,9 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 		c := *it
 		c.HasPic = c.HasPic && pics
+		c.Homebrew = brew[c.Library]
 		for _, p := range coming {
-			if under(p, c.path) {
+			if under(p, c.path) || c.Kind == "app" && under(c.path, p) {
 				c.Warning = "downloading"
 			}
 		}
@@ -271,11 +276,15 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Ite
 		return
 	}
 	off, size := where(it)
+	file := it.path
+	if it.iconFile != "" {
+		file = it.iconFile
+	}
 	if size == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(it.path)
+	f, err := os.Open(file)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -287,8 +296,7 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, where func(*Ite
 }
 
 var (
-	routeRe = regexp.MustCompile(`^(http|https|proxy)$`)
-	nameRe  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 // handleLink answers in plain lines so the payload needs no JSON parser:
@@ -301,13 +309,20 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 404, "no such package")
 		return
 	}
-	if !routeRe.MatchString(route) {
-		httpErr(w, 400, "unknown route")
+	if !it.routeOK(route) {
+		httpErr(w, 400, "this can't go to the console that way")
 		return
 	}
 	name := it.ContentID
 	if !nameRe.MatchString(name) {
 		name = "package"
+	}
+	name += ".pkg"
+	switch it.Kind {
+	case "payload":
+		name = "payload.elf"
+	case "app":
+		name = "files"
 	}
 	until := time.Now().Add(time.Duration(s.settings.Get().LinkHours) * time.Hour)
 	tok := s.links.Make(Link{it.ID, route, user, until})
@@ -319,7 +334,7 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 		Version: it.Version, Route: route, Size: it.Size, Tok: hashKey(tok)[:24]})
 	log.Printf("install: %s asked for %s (%s) by %s", user, it.File, it.TitleID, route)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprintf(w, "/dl/%s/%s.pkg\n%s\n%s\n", tok, name, it.TitleID, strings.Join(strings.Fields(it.Title), " "))
+	fmt.Fprintf(w, "/dl/%s/%s\n%s\n%s\n", tok, name, it.TitleID, strings.Join(strings.Fields(it.Title), " "))
 }
 
 // counted reports what http.ServeContent reads, which is what goes out.
@@ -353,6 +368,10 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	it := s.item(l.User, l.Item)
 	if it == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if it.Kind == "app" {
+		s.serveApp(w, r, tok, l, it)
 		return
 	}
 	f, err := os.Open(it.path)

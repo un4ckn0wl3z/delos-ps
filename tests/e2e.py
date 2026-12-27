@@ -51,6 +51,14 @@ open(f"{games}/junk.pkg", "wb").write(b"\0" * 5000)
 with open(f"{games}/sparse.pkg", "wb") as fh:
     fh.write(cnt("UP0000-CUSA00004_00-TESTGAME00000000", 0x1a, 0, [(0x1000, sfo({"TITLE": "Sparse", "CATEGORY": "gd"}))])); fh.truncate(50_000_000)
 
+brew = f"{W}/brew"; appd = f"{brew}/apps/My App"; os.makedirs(appd + "/sce_sys"); os.makedirs(appd + "/data/ไทย")
+ELF = b"\x7fELF\x02\x01\x01" + b"\0" * 11 + struct.pack("<H", 62) + os.urandom(900_000)
+open(brew + "/tool.elf", "wb").write(ELF); open(brew + "/same.bin", "wb").write(ELF); open(brew + "/firmware.bin", "wb").write(b"\1" * 900); open(games + "/stray.elf", "wb").write(ELF)
+app = {"eboot.elf": ELF, "sce_sys/icon0.png": PNG, "data/big.dat": os.urandom(9_000_000), "data/ไทย/a b&c%.txt": b"hello", "data/empty": b""}
+for n, b in app.items(): open(f"{appd}/{n}", "wb").write(b)
+os.symlink("/etc/passwd", appd + "/data/link")
+shutil.copy(games + "/five.pkg", brew + "/home.pkg")
+
 # ---- a certificate authority of our own -----------------------------------
 def sh(*a, **k): subprocess.run(a, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **k)
 sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/ca.key", "-out", f"{W}/ca.pem", "-days", "30", "-subj", "/CN=Test CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
@@ -109,7 +117,15 @@ open("{W}/got", "w").write(u.split("//")[0] + " " + str(n) + " " + h.hexdigest()
 ''')
 os.chmod(hook, 0o755)
 shutil.rmtree("/tmp/delos-ps-host", ignore_errors=True)
-psenv = dict(os.environ, INSTALL_HOOK=hook, ASAN_OPTIONS="detect_leaks=0")
+loaded = []
+def loader():
+    l = socket.create_server(("127.0.0.1", 9921))
+    while True:
+        c, _ = l.accept(); d = b""
+        while (x := c.recv(65536)): d += x
+        loaded.append(d); c.sendall(b"hello from the payload\n"); c.close()
+threading.Thread(target=loader, daemon=True).start()
+psenv = dict(os.environ, ELF_PORT="9921", INSTALL_HOOK=hook, ASAN_OPTIONS="detect_leaks=0")
 def start_ps():
     p = subprocess.Popen([f"{W}/ps"], env=psenv, stdout=open(f"{W}/ps.log", "a"), stderr=subprocess.STDOUT); procs.append(p); return p
 ps = start_ps()
@@ -190,6 +206,50 @@ try:
     check("proxy survives a dropping line", got and got[2] == want and flaky["drops"] >= 4, (c, b, got, flaky))
     P("/api/config", f"server=https://localhost:{SP}")
 
+    # ---- homebrew ---
+    check("payloads outside a homebrew library are left alone", not any(i["file"] == "stray.elf" for i in S("/api/library")[1]["items"]))
+    S("/api/admin/libraries", {"name": "Homebrew", "path": brew})
+    check("not even listed before it is marked", [i["file"] for i in S("/api/library")[1]["items"] if i["library"] != g["library"]] == ["home.pkg"])
+    hid = next(l["id"] for l in S("/api/admin/libraries")[1]["libraries"] if l["name"] == "Homebrew"); S("/api/admin/libraries/" + hid, {"homebrew": True})
+    hb = {i["file"]: i for i in S("/api/library")[1]["items"] if i.get("homebrew")}
+    check("homebrew is found", {k: v["kind"] for k, v in hb.items()} == {"home.pkg": "game", "tool.elf": "payload", "same.bin": "payload", "apps/My App": "app"}, hb)
+    a = hb["apps/My App"]
+    check("an app folder has its size and icon", a["size"] == sum(map(len, app.values())) and req(web, f"http://127.0.0.1:{SP}/api/icon/{a['id']}")[1] == PNG, a)
+    check("a .bin that is no payload is skipped", any(x["file"] == "firmware.bin" for x in S("/api/admin/libraries")[1]["skipped"]))
+    c, b = P("/api/run", f"id={hb['tool.elf']['id']}"); time.sleep(.5)
+    check("a payload reaches the ELF loader whole", c == 200 and loaded == [ELF], b)
+    check("what it prints is in the log", "hello from the payload" in P("/api/log")[1])
+    check("a game can't be run, a payload can't be installed", P("/api/run", f"id={g['id']}")[0] == 502 and P("/api/install", f"id={hb['tool.elf']['id']}&route=proxy")[0] == 502 and len(loaded) == 1)
+    dest = "/tmp/delos-ps-host/homebrew/My App"; os.makedirs(dest); open(dest + "/save.dat", "w").write("mine")
+    def copy(i, n=600):
+        r = P("/api/copy", f"id={i}")
+        for _ in range(n):
+            j = json.loads(P("/api/copy")[1])
+            if not j["busy"]: break
+            time.sleep(.1)
+        return r, j
+    P("/api/config", f"server=https://localhost:{FP}"); d0 = flaky["drops"]
+    r, j = copy(a["id"]); P("/api/config", f"server=https://localhost:{SP}")
+    got = {n: open(f"{dest}/{n}", "rb").read() if os.path.exists(f"{dest}/{n}") else None for n in app}
+    check("an app folder is copied whole, over a dropping line", got == app and j["error"] == "" and flaky["drops"] > d0, (r, j))
+    check("links are not copied, other files stay", not os.path.lexists(dest + "/data/link") and open(dest + "/save.dat").read() == "mine" and not [f for _, _, fs in os.walk(dest) for f in fs if f.endswith(".part")])
+    x = next(x for x in S("/api/history")[1]["history"] if x["kind"] == "app"); check("the copy is in the history as finished", x["finished"] > 0)
+    open(appd + "/data/empty", "w").write("new"); S("/api/admin/rescan", {}); before = os.stat(dest + "/data/big.dat").st_ino
+    r, j = copy(a["id"]); check("copying again only fetches what changed", open(dest + "/data/empty").read() == "new" and os.stat(dest + "/data/big.dat").st_ino == before and j["done"] == j["total"], j)
+    kd = f"http://127.0.0.1:{SP}"; lk = req(plain, kd + "/api/link", f"id={a['id']}&route=copy", headers={**B, "Content-Type": "application/x-www-form-urlencoded"})[1].decode().split("\n")[0].rsplit("/", 1)[0]
+    check("only listed files are served", all(req(plain, f"{kd}{lk}/file?p={p}")[0] == 404 for p in ("data/link", "../tool.elf", "/etc/passwd", "data")))
+
+    # a hostile server's file list
+    import http.server
+    class Evil(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def out(self, b): self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        def do_POST(self): self.out(b"/dl/x/files\nMy App\nMy App\n")
+        def do_GET(self): self.out(b"3 1 ok.txt\n4 1 ../../evil.txt\n" if self.path.endswith("files") else b"evil")
+    ev = http.server.ThreadingHTTPServer(("127.0.0.1", 9922), Evil); threading.Thread(target=ev.serve_forever, daemon=True).start()
+    P("/api/config", "server=http://127.0.0.1:9922"); r, j = copy(a["id"]); P("/api/config", f"server=https://localhost:{SP}")
+    check("a path out of the folder is refused before anything is written", "won't write" in j["error"] and not os.path.exists("/tmp/delos-ps-host/evil.txt") and not os.path.exists(dest + "/ok.txt"), j)
+
     # the server restarts in the middle of an install
     tok = req(plain, f"http://127.0.0.1:{SP}/api/link", f"id={g['id']}&route=proxy", headers={**B, "Content-Type": "application/x-www-form-urlencoded"})[1].decode().split("\n")[0]
     srv.send_signal(signal.SIGTERM); srv.wait(); srv = server()
@@ -207,6 +267,7 @@ try:
     S("/api/login", {"username": "kid", "password": "kidkid1"}, op=k)
     check("a user without libraries sees nothing", S("/api/library", op=k)[1]["items"] == [] and req(k, f"http://127.0.0.1:{SP}/api/icon/{g['id']}")[0] == 404 and pic(g, k)[0] == 404)
     check("a user is no admin", S("/api/admin/settings", {"linkHours": 1}, op=k)[0] == 403 and S("/api/torrents", op=k)[0] == 403)
+    S("/api/admin/users/kid", {"downloader": True, "libraries": [hid]}); check("only admins add torrents to homebrew", S("/api/torrents", {"library": hid, "magnet": "magnet:?xt=1"}, op=k)[0] == 403)
     check("settings are checked", S("/api/admin/settings", {"linkHours": 0})[0] == 400 and S("/api/admin/settings", {"linkHours": 5})[1]["rescanMins"] == 10)
     check("no rtorrent is said plainly", S("/api/torrents")[1]["error"] != "")
     dev = S("/api/devices")[1]["devices"][0]["id"]

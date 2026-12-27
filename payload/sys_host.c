@@ -7,9 +7,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/random.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 const char *const SYS_DATA_DIR = "/tmp/delos-ps-host";
+const char *const SYS_HOMEBREW_DIR = "/tmp/delos-ps-host/homebrew";
+
+int sys_elf_port(void) { return getenv("ELF_PORT") ? atoi(getenv("ELF_PORT")) : 9021; }
+long long sys_free_bytes(const char *path) {
+    struct statfs st;
+    return statfs(path, &st) == 0 ? (long long)st.f_bavail * (long long)st.f_bsize : -1;
+}
 
 void sys_boot(void) { app_log("boot: host build"); }
 void sys_notify(const char *t) { app_log("notify: %s", t); }

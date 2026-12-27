@@ -167,6 +167,10 @@ func (s *Server) torrentRoutes(mux *http.ServeMux) {
 			httpErr(w, 400, "pick a library")
 			return
 		}
+		if lib.Homebrew && !isAdmin(r) {
+			httpErr(w, 403, "only an admin may add to a homebrew library")
+			return
+		}
 		var src any
 		switch b.Magnet = strings.TrimSpace(b.Magnet); {
 		case strings.HasPrefix(b.Magnet, "magnet:?"):

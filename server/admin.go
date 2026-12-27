@@ -34,11 +34,25 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"libraries": s.libs.List(), "skipped": skipped})
 	}))
 	mux.HandleFunc("POST /api/admin/libraries", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Name, Path string }
+		var b struct {
+			Name, Path string
+			Homebrew   bool
+		}
 		if !decodeJSON(w, r, &b) {
 			return
 		}
-		_, err := s.libs.Add(b.Name, b.Path)
+		_, err := s.libs.Add(b.Name, b.Path, b.Homebrew)
+		if err == nil {
+			s.libs.Scan()
+		}
+		done(w, err)
+	}))
+	mux.HandleFunc("POST /api/admin/libraries/{id}", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Homebrew bool }
+		if !decodeJSON(w, r, &b) {
+			return
+		}
+		err := s.libs.SetHomebrew(r.PathValue("id"), b.Homebrew)
 		if err == nil {
 			s.libs.Scan()
 		}

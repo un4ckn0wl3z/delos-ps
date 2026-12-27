@@ -50,8 +50,22 @@ client_t *client_open(const char *method, const char *base, const char *path,
 int       client_read(client_t *c, void *buf, size_t n); /* >0, 0 at the end, -1 */
 void      client_close(client_t *c);
 
+/* ---- homebrew.c ---- */
+/* Hands an ELF to the console's own ELF loader. 0, or -1 with the reason in err. */
+int    elf_send(const char *base, const char *path, const conf_t *c, char *err, size_t cap);
+/* Copies an app folder to the homebrew folder, in a thread of its own; one at a time. */
+int    copy_start(const char *base, const char *path, const char *folder, const conf_t *c, char *err, size_t cap);
+void   copy_cancel(void);
+size_t copy_state(char *out, size_t cap); /* JSON */
+
+/* ---- main.c ---- */
+size_t json_str(char *out, size_t cap, const char *s);
+
 /* ---- sys_ps5.c / sys_host.c ---- */
 extern const char *const SYS_DATA_DIR;
+extern const char *const SYS_HOMEBREW_DIR;
+int  sys_elf_port(void);
+long long sys_free_bytes(const char *path);
 void sys_boot(void);                       /* privileges; logs what it found */
 void sys_notify(const char *text);
 void sys_open_browser(const char *url);

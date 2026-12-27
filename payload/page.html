@@ -31,9 +31,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:55vh;o
 <header><h1>Delos PS</h1><button id="b-games">Games</button><button id="b-set">Settings</button><button id="b-log">Log</button></header>
 <main>
 <div id="msg" hidden></div>
+<section id="copying" hidden></section>
 <section id="moving" hidden></section>
 <div id="games">
  <section class="row"><input id="q" class="grow" type="search" placeholder="Search" aria-label="Search">
+ <select id="sort" aria-label="Kind" hidden><option value="">Games and homebrew</option><option value="g">Games</option><option value="h">Homebrew</option></select>
  <label style="margin:0">How to download <select id="route"><option value="proxy">Through this payload (proxy)</option><option value="http">System, plain http</option><option value="https">System, https</option></select></label></section>
  <div id="list"></div>
 </div>
@@ -78,27 +80,36 @@ var pt;$('pair').onclick=function(){var b=this;b.disabled=true;save().then(funct
   if(x.s===202||x.s===502||x.s===0)return;clearInterval(pt);$('pairing').hidden=true;if(x.s===200){say('Paired.');state().then(function(){show('games');load()})}else say(x.t,1)})},2500)})};
 $('quit').onclick=function(){if(confirm('Stop the payload?'+(st.proxying?' An install is going through it and will fail.':'')))post('/api/quit').then(function(){say('Stopped.',1)})};
 try{$('route').value=localStorage.route||'proxy'}catch(e){}
-$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;
-var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
+$('route').onchange=function(){try{localStorage.route=this.value}catch(e){}};$('q').oninput=draw;$('sort').onchange=draw;
+var kinds={game:'Game',patch:'Update',dlc:'Add-on',other:'Other',app:'App folder',payload:'Payload'},warns={incomplete:'incomplete file',sparse:'may still be downloading to the server',downloading:'still downloading to the server'};
 function load(){if(!st.server||!st.has_key){show('set');return}return get('/api/library').then(function(r){if(r.s===401){say('The server does not know this console any more. Pair it again.',1);show('set');return}
- if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id)ids[i.title_id]=1});
+ if(r.s!==200){say(r.t,1);return}items=JSON.parse(r.t).items;var ids={};items.forEach(function(i){if(i.title_id&&i.kind!=='app')ids[i.title_id]=1});
  return post('/api/installed',{t:Object.keys(ids).join(',')}).then(function(x){have={};if(x.s===200)JSON.parse(x.t).forEach(function(i){have[i]=1});draw()})})}
-function draw(){var s=$('q').value.trim().toLowerCase(),m={},order=[],L=$('list');L.textContent='';
- items.forEach(function(i){var k=i.platform+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
+function draw(){$('sort').hidden=!items.some(function(i){return i.homebrew});var s=$('q').value.trim().toLowerCase(),w=$('sort').value,m={},order=[],L=$('list');L.textContent='';
+ items.forEach(function(i){if(w&&(w==='h')!==!!i.homebrew)return;var k=i.platform+(i.homebrew?i.library+i.title:'')+(i.title_id||i.id);if(!m[k]){m[k]=[];order.push(k)}m[k].push(i)});
  order.forEach(function(k){var g=m[k];if(s&&!g.some(function(i){return(i.title+' '+i.title_id).toLowerCase().indexOf(s)>=0}))return;
   var main=g.filter(function(i){return i.kind==='game'})[0]||g[0],pic=g.filter(function(i){return i.has_icon})[0],sec=el('section','game'),img=pic?el('img'):el('div','ph'),box=el('div','grow');
   if(pic){img.loading='lazy';img.alt='';img.src='/api/icon/'+pic.id}sec.appendChild(img);sec.appendChild(box);box.appendChild(el('h2','',main.title));
-  var sub=el('div','d',main.platform+' · '+main.title_id+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);
+  var sub=el('div','d',[main.platform,main.homebrew?'Homebrew':'',main.kind==='app'?'':main.title_id].filter(Boolean).join(' · ')+' ');if(have[main.title_id])sub.appendChild(el('span','g','on this console'));box.appendChild(sub);
   g.forEach(function(i){var row=el('div','item'),t=el('div','grow',kinds[i.kind]+' '+(i.kind==='dlc'?i.title+' ':'')+(i.version||'')+' · '+size(i.size));if(i.warning)t.appendChild(el('div','w',warns[i.warning]));
-   var b=el('button',i.kind==='game'?'p':'','Install');b.onclick=function(){install(i,b)};row.appendChild(t);row.appendChild(b);box.appendChild(row)});L.appendChild(sec)});
+   var b=el('button',i.kind==='game'||i.kind==='app'||i.kind==='payload'?'p':'',i.kind==='payload'?'Run':i.kind==='app'?'Copy':'Install');b.onclick=function(){(i.kind==='payload'?run:i.kind==='app'?copy:install)(i,b)};row.appendChild(t);row.appendChild(b);box.appendChild(row)});L.appendChild(sec)});
  if(!L.firstChild)L.appendChild(el('p','d',items.length?'Nothing matches.':'The server has no packages for you yet.'))}
 function install(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Install anyway?'))return;
  if(i.kind==='game'&&have[i.title_id]&&!confirm(i.title+' is already on this console. Installing it again removes the installed copy and its updates first. Go on?'))return;
  b.disabled=true;say('Handing '+i.title+' to the console…',1);post('/api/install',{id:i.id,route:$('route').value}).then(function(r){b.disabled=false;if(r.s!==200){say(r.t,1);return}
   var j=JSON.parse(r.t);say(j.ok?'The console took it. Follow it under Downloads on the home screen.':'The console refused: '+(codes[j.code]?codes[j.code]+' ':'')+'('+j.code+')',!j.ok);moving()})}
-function moving(){if(!st.has_key||document.hidden)return;get('/api/transfers').then(function(r){if(r.s!==200)return;var now=Date.now()/1000,l=JSON.parse(r.t).transfers.filter(function(x){return x.open||x.got<x.size&&now-x.active<600}),M=$('moving');
+function run(i,b){if(i.warning&&!confirm('This file looks like it is '+warns[i.warning]+'. Run it anyway?'))return;
+ if(!confirm('Run '+i.title+' on this console now? A payload has full rights on it: only run ones you trust. A bad one can crash the console.'))return;
+ b.disabled=true;say('Sending '+i.title+' to the ELF loader…',1);post('/api/run',{id:i.id}).then(function(r){b.disabled=false;say(r.s===200?i.title+' was handed to the ELF loader. What it prints is in the log.':r.t,r.s!==200)})}
+function copy(i,b){if(i.warning&&!confirm('This folder looks like it is '+warns[i.warning]+'. Copy it anyway?'))return;
+ if(!confirm('Copy '+i.title+' to /data/homebrew? Files of the same name there are replaced, others stay.'))return;
+ b.disabled=true;post('/api/copy',{id:i.id}).then(function(r){b.disabled=false;if(r.s!==200)say(r.t,1);else copying()})}
+var wasBusy=false;function copying(){if(document.hidden)return;get('/api/copy').then(function(r){if(r.s!==200)return;var j=JSON.parse(r.t),C=$('copying');C.hidden=!j.busy;C.textContent='';
+ if(j.busy){wasBusy=true;C.appendChild(el('div','','Copying '+j.name));C.appendChild(el('div','d',size(j.done)+' of '+size(j.total)+' · '+j.file+' of '+j.files+' files'));var b=el('div','bar'),i=el('i'),x=el('button','','Stop');i.style.width=(j.total?100*j.done/j.total:0)+'%';b.appendChild(i);C.appendChild(b);x.style.marginTop='10px';x.onclick=function(){post('/api/copy/cancel').then(copying)};C.appendChild(x)}
+ else if(wasBusy){wasBusy=false;say(j.error?j.name+' was not copied: '+j.error:j.name+' is in /data/homebrew. Start it from the homebrew launcher.',!!j.error)}})}
+function moving(){if(!st.has_key||document.hidden)return;get('/api/transfers').then(function(r){if(r.s!==200)return;var now=Date.now()/1000,l=JSON.parse(r.t).transfers.filter(function(x){return x.route!=='copy'&&x.route!=='send'&&(x.open||x.got<x.size&&now-x.active<600)}),M=$('moving');
  M.textContent='';M.hidden=!l.length;l.forEach(function(x){M.appendChild(el('div','',x.title));M.appendChild(el('div','d',size(x.got)+' of '+size(x.size)+' · '+size(x.speed)+'/s · '+x.route));var b=el('div','bar'),i=el('i');i.style.width=(100*x.got/x.size)+'%';b.appendChild(i);M.appendChild(b)})})}
-state().then(load);setInterval(moving,3000);
+state().then(load);setInterval(moving,3000);setInterval(copying,1500);
 </script>
 </body>
 </html>

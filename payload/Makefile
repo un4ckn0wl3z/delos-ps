@@ -6,7 +6,7 @@ PS5_PORT ?= 9021
 CA ?= third_party/cacert.pem
 MBED := third_party/mbedtls-3.6.5
 VER := $(shell cat ../VERSION)
-SRCS := main.c client.c conf.c log.c
+SRCS := main.c homebrew.c client.c conf.c log.c
 CFLAGS := -DAPP_VERSION='"$(VER)"' -std=gnu11 -O2 -g -Wall -Wextra -Werror -I$(MBED)/include -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_user_config.h"' -I.
 MBED_SRC := $(wildcard $(MBED)/library/*.c)
 MBED_FLAGS := -std=gnu11 -O3 -w -maes -mpclmul -msse2 -I$(MBED)/include -I$(MBED)/library -I. -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_user_config.h"'

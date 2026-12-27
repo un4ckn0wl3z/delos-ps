@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -13,6 +15,14 @@
 #include <ps5/kernel.h>
 
 const char *const SYS_DATA_DIR = "/data/delos-ps";
+const char *const SYS_HOMEBREW_DIR = "/data/homebrew";
+
+int sys_elf_port(void) { return 9021; }
+
+long long sys_free_bytes(const char *path) {
+    struct statfs st;
+    return statfs(path, &st) == 0 ? (long long)st.f_bavail * (long long)st.f_bsize : -1;
+}
 
 /* The system service identity the install library asks for. */
 #define AUTHID_SYSTEM 0x4801000000000013ull

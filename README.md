@@ -10,9 +10,9 @@
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
 > [!WARNING]
-> **Proof of concept (0.1).** The server and the payload are tested together on Linux. The payload has not run on a real PS5 yet.
+> **Proof of concept (0.2).** The server and the payload are tested together on Linux. The payload has not run on a real PS5 yet.
 
-It is meant for packages you made from games you own, and for homebrew. The console must already be able to run them (jailbreak and kstuff). This project does neither.
+It is meant for packages you made from games you own, and for homebrew: packages, payloads and app folders. The console must already be able to run them (jailbreak and kstuff). This project does neither.
 
 ## How it works
 
@@ -41,6 +41,14 @@ The games shown are made up.
   <img src="docs/images/payload-games.png" alt="Payload page with a download in progress and games to install" width="40%">
 </p>
 
+**Homebrew.** Kept apart from the games, with a filter of its own.
+
+<img src="docs/images/server-homebrew.png" alt="Library filtered to homebrew" width="100%">
+
+<p align="center">
+  <img src="docs/images/payload-homebrew.png" alt="Payload page showing homebrew: app folders to copy and payloads to run" width="40%">
+</p>
+
 **Activity.** What is downloading now, and what was installed before.
 
 <img src="docs/images/server-activity.png" alt="Activity page with a download in progress" width="100%">
@@ -54,6 +62,7 @@ The games shown are made up.
 | | |
 |---|---|
 | Library | several folders; each user sees all or some of them; games grouped with their updates and add-ons; half-downloaded files are flagged |
+| Homebrew | libraries of their own for packages, `.elf` payloads and app folders |
 | Consoles | paired with a six-digit code; each has its own key that you can remove |
 | Installs | progress, history, signed links that expire |
 | Torrents | add a magnet or `.torrent` through your rtorrent |
@@ -108,6 +117,20 @@ An IP address works. On the payload's page enter `https://<server IP>:26490`, tu
 | proxy | the payload, over its own TLS | resumes by itself; the payload must keep running |
 | http | the system, straight from the server | not encrypted; the link opens that one file only |
 | https | the system, straight from the server | needs a certificate the console trusts |
+
+## Homebrew
+
+Under **Admin → Libraries**, add a folder that holds **Homebrew**, or press **Make it homebrew** on one that is there. In such a library Delos PS also finds:
+
+| What | On the console |
+|---|---|
+| `.pkg` | **Install**, the same as a game |
+| `.elf`, or a `.bin` that is an ELF | **Run**: sent to the ELF loader on port 9021. What it prints goes to the log. Up to 64 MB |
+| a folder with `eboot.elf` or `homebrew.js` in it | **Copy**: goes to `/data/homebrew/<folder>`, for the [homebrew launcher](https://github.com/ps5-payload-dev/websrv) |
+
+- A payload has full rights on the console. Only put ones you trust there: every user who sees the library can run them, and so can anyone on your home network who opens the payload's page.
+- Copying again fetches only the files that changed. Other files in the folder on the console, such as saves, stay.
+- In a library of games, payloads and folders are ignored. Only admins may add torrents to a homebrew library.
 
 ## Good to know
 
