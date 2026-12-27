@@ -9,8 +9,15 @@
 
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
-> [!WARNING]
-> **Proof of concept (0.2).** The server and the payload are tested together on Linux. The payload has not run on a real PS5 yet.
+> [!NOTE]
+> **Early days (0.2).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
+>
+> | On a PS5 with 14.42 | |
+> |---|---|
+> | Payload, pairing, library | works |
+> | Installing a PS5 package over http | works |
+> | Proxy | downloads, but was slow in 0.2.0; the fix in 0.2.1 has not been tried on a console yet |
+> | https, **Run** and **Copy** for homebrew, PS4 packages, updates and add-ons | tested on Linux only |
 
 It is meant for packages you made from games you own, and for homebrew: packages, payloads and app folders. The console must already be able to run them (jailbreak and kstuff). This project does neither.
 
