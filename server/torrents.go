@@ -115,7 +115,7 @@ var hashRe = regexp.MustCompile(`^[0-9A-Fa-f]{40}$`)
 func (s *Server) downloaderOnly(h http.HandlerFunc) http.HandlerFunc {
 	return s.sessionOnly(func(w http.ResponseWriter, r *http.Request) {
 		if !s.users.IsDownloader(userOf(r)) {
-			httpErr(w, 403, "you may not add torrents here — ask an admin")
+			httpErr(w, 403, "you may not add downloads here, ask an admin")
 			return
 		}
 		h(w, r)

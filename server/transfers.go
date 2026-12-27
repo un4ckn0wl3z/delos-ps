@@ -65,6 +65,19 @@ func (t *Transfers) begin(tok string, it *Item, l Link, agent, req string) *Tran
 	return x
 }
 
+// active: the items consoles are reading now, or were a moment ago.
+func (t *Transfers) active() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []string
+	for _, x := range t.m {
+		if x.Open > 0 || !x.Stopped && x.Got < x.Size && time.Now().Unix()-x.Active < 120 {
+			out = append(out, x.ID)
+		}
+	}
+	return out
+}
+
 func (t *Transfers) open() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()

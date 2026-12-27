@@ -3,6 +3,8 @@ package main
 // Consoles signed in to the server. A console never sees a password: it shows a
 // six-digit code, a signed-in user types that code on the web page, and the console
 // gets a key of its own, which the user or an admin can take away at any time.
+// Browsers that send downloads here (extension, userscript) pair the same way; their
+// keys start with br_ and only open the downloads.
 
 import (
 	"crypto/rand"
@@ -28,12 +30,13 @@ type Device struct {
 	Created  int64  `json:"created"`
 	LastSeen int64  `json:"lastSeen"`
 	Agent    string `json:"agent"`
+	Kind     string `json:"kind,omitempty"` // "" a console, "browser"
 }
 
 type pairing struct {
-	secret, code, name, from string
-	until                    time.Time
-	key                      string // set once a user approved it
+	secret, code, name, from, kind string
+	until                          time.Time
+	key                            string // set once a user approved it
 }
 
 const (
@@ -73,13 +76,13 @@ func (d *Devices) flush() {
 
 // User is who a device key belongs to.
 func (d *Devices) User(key, agent string) (string, bool) {
-	id, _, ok := strings.Cut(strings.TrimPrefix(key, "ps_"), "_")
-	if !ok || !strings.HasPrefix(key, "ps_") {
+	p := strings.SplitN(key, "_", 3)
+	if len(p) != 3 {
 		return "", false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	x := d.m[id]
+	x := d.m[p[1]]
 	if x == nil || x.Hash != hashKey(key) { // hashes of random keys: nothing to learn from timing
 		return "", false
 	}
@@ -125,7 +128,7 @@ func (d *Devices) RemoveUser(user string) {
 	_ = writeJSONFile(d.file, d.m)
 }
 
-func (d *Devices) startPair(name, from string) (*pairing, error) {
+func (d *Devices) startPair(name, from, kind string) (*pairing, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	same := 0
@@ -139,7 +142,7 @@ func (d *Devices) startPair(name, from string) (*pairing, error) {
 	if len(d.pairs) >= maxPairings || same >= maxPerAddr {
 		return nil, errors.New("too many consoles are pairing, wait a few minutes")
 	}
-	p := &pairing{secret: randHex(24), name: name, from: from, until: time.Now().Add(pairFor)}
+	p := &pairing{secret: randHex(24), name: name, from: from, kind: kind, until: time.Now().Add(pairFor)}
 	for p.code == "" {
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
@@ -157,15 +160,19 @@ func (d *Devices) startPair(name, from string) (*pairing, error) {
 	return p, nil
 }
 
-func (d *Devices) approve(code, user string) (string, error) {
+func (d *Devices) approve(code, user, kind string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, p := range d.pairs {
-		if p.code != code || p.key != "" || time.Now().After(p.until) {
+		if p.code != code || p.kind != kind || p.key != "" || time.Now().After(p.until) {
 			continue
 		}
-		x := &Device{ID: randHex(6), Name: p.name, User: user, Created: time.Now().Unix()}
-		key := "ps_" + x.ID + "_" + randHex(24)
+		x := &Device{ID: randHex(6), Name: p.name, User: user, Created: time.Now().Unix(), Kind: kind}
+		prefix := "ps_"
+		if kind != "" {
+			prefix = "br_"
+		}
+		key := prefix + x.ID + "_" + randHex(24)
 		x.Hash = hashKey(key)
 		d.m[x.ID] = x
 		if err := writeJSONFile(d.file, d.m); err != nil {
@@ -175,7 +182,7 @@ func (d *Devices) approve(code, user string) (string, error) {
 		p.key = key
 		return p.name, nil
 	}
-	return "", errors.New("no console is waiting with that code (codes last 10 minutes)")
+	return "", errors.New("nothing is waiting with that code (codes last 10 minutes)")
 }
 
 func (s *Server) deviceRoutes(mux *http.ServeMux) {
@@ -183,10 +190,14 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/pair/start", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		name := clip(strings.Join(strings.Fields(r.FormValue("name")), " "), 40)
-		if name == "" {
-			name = "PS5"
+		kind := ""
+		if r.FormValue("kind") == "browser" {
+			kind = "browser"
 		}
-		p, err := s.devices.startPair(name, clientAddr(r))
+		if name == "" {
+			name = map[string]string{"": "PS5", "browser": "Browser"}[kind]
+		}
+		p, err := s.devices.startPair(name, clientAddr(r), kind)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusTooManyRequests)
 			return
@@ -214,7 +225,7 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"devices": s.devices.List(userOf(r))})
 	}))
 	mux.HandleFunc("POST /api/devices", s.sessionOnly(func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Code string }
+		var b struct{ Code, Kind string }
 		if !decodeJSON(w, r, &b) {
 			return
 		}
@@ -222,13 +233,13 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 			httpErr(w, 429, "too many wrong codes, wait a minute")
 			return
 		}
-		name, err := s.devices.approve(strings.ReplaceAll(strings.TrimSpace(b.Code), " ", ""), userOf(r))
+		name, err := s.devices.approve(strings.ReplaceAll(strings.TrimSpace(b.Code), " ", ""), userOf(r), b.Kind)
 		if err != nil {
 			s.guess.wrong(userOf(r))
 			httpErr(w, 400, err.Error())
 			return
 		}
-		log.Printf("audit: %s paired the console %q (from %s)", userOf(r), name, clientAddr(r))
+		log.Printf("audit: %s paired %q (from %s)", userOf(r), name, clientAddr(r))
 		writeJSON(w, 200, map[string]any{"name": name})
 	}))
 	mux.HandleFunc("DELETE /api/devices/{id}", s.sessionOnly(func(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +251,7 @@ func (s *Server) deviceRoutes(mux *http.ServeMux) {
 			httpErr(w, 404, err.Error())
 			return
 		}
-		log.Printf("audit: %s removed a console (from %s)", userOf(r), clientAddr(r))
+		log.Printf("audit: %s removed a paired device (from %s)", userOf(r), clientAddr(r))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 }

@@ -39,7 +39,7 @@ const act = (fn, done) => async ev => {
 let me = null, page = '', timer = 0, run = 0;
 const pages = {
   library: ['Library', libraryPage], consoles: ['Consoles', consolesPage], activity: ['Activity', activityPage],
-  torrents: ['Torrents', torrentsPage, () => me.downloader], admin: ['Admin', adminPage, () => me.admin], logs: ['Logs', logsPage, () => me.admin],
+  downloads: ['Downloads', downloadsPage, () => me.downloader], files: ['Files', filesPage, () => me.admin], admin: ['Admin', adminPage, () => me.admin], logs: ['Logs', logsPage, () => me.admin],
 };
 
 function login() {
@@ -69,6 +69,20 @@ async function go(p) {
 window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 const every = (ms, f) => { const mine = run; timer = setInterval(() => { if (mine === run && !document.hidden) f().catch(() => {}); }, ms); };
 
+// A list in pages. It stays on its page when the data is refreshed.
+function paged(per, row, none, cls) {
+  let at = 0, items = [];
+  const list = el('div'), bar = el('div', { class: 'pager' });
+  const turn = d => { at += d; draw(); list.parentNode.scrollIntoView({ block: 'nearest' }); };
+  const draw = () => {
+    const last = Math.max(0, Math.ceil(items.length / per) - 1); at = Math.min(Math.max(at, 0), last);
+    list.replaceChildren(items.length ? el('div', { class: cls || 'list' }, items.slice(at * per, (at + 1) * per).map(row)) : typeof none === 'function' ? none() : el('p', { class: 'empty' }, none));
+    const pick = el('select', { 'aria-label': 'Per page', onchange: ev => { const first = at * per; per = Number(ev.target.value); at = Math.floor(first / per); draw(); } }, [...new Set([10, 25, 50, 100, per])].sort((a, b) => a - b).map(n => el('option', { value: n, selected: n === per }, n + ' per page')));
+    bar.replaceChildren(...(items.length > 10 ? [el('button', { disabled: !at, onclick: () => turn(-1) }, 'Previous'), el('span', { class: 'dim small' }, (at * per + 1) + '–' + Math.min(items.length, (at + 1) * per) + ' of ' + items.length), el('button', { disabled: at === last, onclick: () => turn(1) }, 'Next'), pick] : []));
+  };
+  return { el: el('div', {}, list, bar), set: x => { items = x; draw(); }, first: () => { at = 0; } };
+}
+
 const warnings = { incomplete: 'incomplete', sparse: 'may still be downloading', downloading: 'still downloading' };
 const kinds = { game: 'Game', patch: 'Update', dlc: 'Add-on', other: 'Other', app: 'App folder', payload: 'Payload', rom: 'ROM' };
 function group(items) {
@@ -87,16 +101,16 @@ async function libraryPage(box) {
   const sort = el('select', { 'aria-label': 'Kind' }, [['', 'Everything'], ['g', 'Games'], ['h', 'Homebrew'], ['r', 'ROMs']].map(([v, t]) => el('option', { value: v }, t)));
   const lib = el('select', { 'aria-label': 'Library' }, el('option', { value: '' }, 'All libraries'), d.libraries.map(l => el('option', { value: l.id }, l.name)));
   const out = el('div'), detail = el('div', { style: 'scroll-margin-top:70px' });
-  let shown = 120;
+  const grid = paged(50, g => el('button', { class: 'game', onclick: () => open(g) }, cover(g),
+      el('div', { class: 't' }, el('b', {}, g.main.title), el('div', { class: 'small dim' }, g.main.platform && el('span', { class: 'badge' }, g.main.platform), g.main.homebrew && el('span', { class: 'badge h' }, g.main.kind === 'payload' ? 'Payload' : 'Homebrew'), size(g.list.reduce((a, i) => a + i.size, 0))),
+        g.list.some(i => i.warning) && el('div', { class: 'small warn' }, warnings[g.list.find(i => i.warning).warning]))),
+    () => el('p', { class: 'empty' }, d.items.length ? 'Nothing matches.' : me.admin ? 'Nothing here yet. Add a folder under Admin.' : 'Nothing here yet.'), 'games');
+  out.append(grid.el);
   const draw = () => {
     const s = q.value.trim().toLowerCase();
     const gs = group(d.items.filter(i => (!plat.value || i.platform === plat.value) && (!lib.value || i.library === lib.value) && (!sort.value || sort.value === sortOf(i))))
       .filter(g => !s || g.list.some(i => (i.title + ' ' + i.title_id + ' ' + i.file).toLowerCase().includes(s)));
-    out.replaceChildren(gs.length ? el('div', { class: 'games' }, gs.slice(0, shown).map(g => el('button', { class: 'game', onclick: () => open(g) }, cover(g),
-      el('div', { class: 't' }, el('b', {}, g.main.title), el('div', { class: 'small dim' }, g.main.platform && el('span', { class: 'badge' }, g.main.platform), g.main.homebrew && el('span', { class: 'badge h' }, g.main.kind === 'payload' ? 'Payload' : 'Homebrew'), size(g.list.reduce((a, i) => a + i.size, 0))),
-        g.list.some(i => i.warning) && el('div', { class: 'small warn' }, warnings[g.list.find(i => i.warning).warning])))))
-      : el('p', { class: 'empty' }, d.items.length ? 'Nothing matches.' : me.admin ? 'Nothing here yet. Add a folder under Admin.' : 'Nothing here yet.'));
-    if (gs.length > shown) out.append(el('p', {}, el('button', { onclick: () => { shown += 240; draw(); } }, 'Show more (' + (gs.length - shown) + ' left)')));
+    grid.set(gs);
   };
   const open = g => {
     const pic = g.main.has_pic ? g.main : g.list.find(i => i.has_pic);
@@ -108,7 +122,7 @@ async function libraryPage(box) {
       el('p', { class: 'small dim' }, ({ payload: 'To run it, open', app: 'To copy it to /data/homebrew, open', rom: 'To download it and choose the folder, open' }[g.main.kind] || 'To install, open') + ' the Delos PS page of your console.')));
     detail.scrollIntoView({ block: 'start' });
   };
-  [q, plat, sort, lib].forEach(x => x.addEventListener('input', () => { shown = 120; draw(); }));
+  [q, plat, sort, lib].forEach(x => x.addEventListener('input', () => { grid.first(); draw(); }));
   box.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' })), plat, d.items.some(i => sortOf(i) !== 'g') && sort, d.libraries.length > 1 && lib), el('div', { style: 'margin-top:14px' }, detail), out);
   draw();
 }
@@ -141,7 +155,7 @@ function aboutBox(it, again) {
 async function consolesPage(box) {
   const code = el('input', { class: 'code', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7, required: true, 'aria-label': 'Code from the console' }), list = el('div');
   const load = async () => {
-    const d = (await api('api/devices')).devices;
+    const d = (await api('api/devices')).devices.filter(x => x.kind !== 'browser');
     list.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name, el('div', { class: 'small dim' }, 'Paired ' + when(x.created) + ' · last seen ' + when(x.lastSeen))),
       el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Remove ' + x.name + '? It has to pair again to use the library.')) return; await api('api/devices/' + x.id, undefined, 'DELETE'); await load(); }) }, 'Remove')))) : el('p', { class: 'empty' }, 'No console yet.'));
   };
@@ -152,37 +166,66 @@ async function consolesPage(box) {
 }
 
 async function activityPage(box) {
-  const now = el('div'), past = el('div');
+  const now = el('div'), past = paged(25, x => el('div', {}, el('div', { class: 'grow' }, x.title + ' ', el('span', { class: 'badge' }, kinds[x.kind] + ' ' + x.version), el('div', { class: 'small dim' }, when(x.t) + ' · ' + (me.admin ? x.user + ' · ' : '') + (x.console || 'console') + ' · by ' + x.route)),
+    x.finished ? el('span', { class: 'good small' }, 'all sent') : el('span', { class: 'dim small' }, x.cancelled ? 'cancelled' : 'not finished')), 'No installs yet.');
   const load = async () => {
     const [t, h] = await Promise.all([api('api/transfers'), api('api/history')]);
     const live = t.transfers.filter(x => x.open || (x.got < x.size && Date.now() / 1000 - x.active < 600));
     now.replaceChildren(live.length ? el('div', { class: 'list' }, live.map(x => el('div', {}, el('div', { class: 'grow' }, x.title, el('div', { class: 'small dim' }, (me.admin ? x.user + ' · ' : '') + 'by ' + x.route + ' · ' + size(x.got) + ' of ' + size(x.size) + ' · ' + size(x.speed) + '/s · ' + x.requests + ' requests' + (x.open ? '' : ' · waiting for the console')),
       el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * x.got / x.size).toFixed(1) + '%' }))),
       el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Cancel ' + x.title + '? The console may keep a failed entry under Downloads; delete it there.')) return; await api('api/transfers/' + x.key + '/cancel', {}); await load(); }) }, 'Cancel')))) : el('p', { class: 'empty' }, 'Nothing is downloading.'));
-    past.replaceChildren(h.history.length ? el('div', { class: 'list' }, h.history.slice(0, 100).map(x => el('div', {}, el('div', { class: 'grow' }, x.title + ' ', el('span', { class: 'badge' }, kinds[x.kind] + ' ' + x.version), el('div', { class: 'small dim' }, when(x.t) + ' · ' + (me.admin ? x.user + ' · ' : '') + (x.console || 'console') + ' · by ' + x.route)),
-      x.finished ? el('span', { class: 'good small' }, 'all sent') : x.cancelled ? el('span', { class: 'dim small' }, 'cancelled') : el('span', { class: 'dim small' }, 'not finished')))) : el('p', { class: 'empty' }, 'No installs yet.'));
+    past.set(h.history);
   };
-  box.append(el('section', {}, el('h2', {}, 'Downloading now'), now), el('section', {}, el('h2', {}, 'Installs'), past));
+  box.append(el('section', {}, el('h2', {}, 'Downloading now'), now), el('section', {}, el('h2', {}, 'Installs'), past.el));
   await load(); every(3000, load);
 }
 
-async function torrentsPage(box) {
-  const libs = (await api('api/library')).libraries, list = el('div');
-  const lib = el('select', {}, libs.map(l => el('option', { value: l.id }, l.name))), mag = el('input', { placeholder: 'magnet:?…' }), file = el('input', { type: 'file', accept: '.torrent' });
-  const load = async () => {
-    const d = await api('api/torrents');
-    list.replaceChildren(d.error ? el('p', { class: 'warn' }, d.error) : d.torrents.length ? el('div', { class: 'list' }, d.torrents.map(t => el('div', {}, el('div', { class: 'grow' }, t.name,
+async function downloadsPage(box) {
+  const T = await api('api/downloads/targets'), libName = id => (T.libraries.find(l => l.id === id) || {}).name || '';
+  const lib = el('select', {}, el('option', { value: '' }, 'By the file\'s name'), T.libraries.map(l => el('option', { value: l.id }, l.name)));
+  const folder = el('input', { placeholder: 'optional, e.g. snes', autocomplete: 'off', list: 'systems' }), link = el('input', { placeholder: 'https://… or magnet:?…', autocomplete: 'off' }), file = el('input', { type: 'file', accept: '.torrent' });
+  const go = (x, action, url) => act(async () => { await api('api/downloads/' + x.id, { action, url }); await load(); });
+  const brs = el('div'), code = el('input', { class: 'code', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7, required: true, 'aria-label': 'Code from the browser' });
+  const inIt = el('label', { class: 'f', hidden: true }, 'Folder in it', folder); lib.addEventListener('change', () => { inIt.hidden = !lib.value; });
+  let torErr = '';
+  const list = paged(10, x => el('div', {}, el('div', { class: 'grow' }, x.name || 'From ' + x.host,
+      el('div', { class: 'small dim' }, [states[x.state], x.state === 'done' ? size(x.size) : x.size ? size(x.done) + ' of ' + size(x.size) : x.done && size(x.done), x.speed && size(x.speed) + '/s', [libName(x.library), x.folder].filter(Boolean).join('/'), x.host, me.admin && x.user].filter(Boolean).join(' · ')),
+      x.note && el('div', { class: 'small ' + (x.state === 'failed' ? 'bad' : 'dim') }, x.note),
+      x.state !== 'done' && x.size > 0 && el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * x.done / x.size).toFixed(1) + '%' }))),
+      x.mine && (x.state === 'running' || x.state === 'queued') && el('button', { onclick: go(x, 'pause') }, 'Pause'),
+      x.mine && (x.state === 'paused' || x.state === 'failed') && el('button', { onclick: go(x, 'resume') }, x.state === 'failed' ? 'Try again' : 'Resume'),
+      x.mine && x.state === 'failed' && el('button', { onclick: ev => { const u = prompt('A fresh link to the same file. What has arrived is kept if the site says it is the same.'); if (u) go(x, 'resume', u)(ev); } }, 'New link'),
+      x.mine && el('button', { class: 'danger', onclick: ev => { if (x.state === 'done' || confirm('Remove ' + (x.name || 'this download') + '? What has arrived is deleted.')) go(x, 'remove')(ev); } }, x.state === 'done' ? 'Clear' : 'Remove')), 'Nothing yet.');
+  const tors = paged(10, t => el('div', {}, el('div', { class: 'grow' }, t.name,
       el('div', { class: 'small dim' }, t.status + ' · ' + size(t.done) + ' of ' + size(t.size) + ' · ↓ ' + size(t.down) + '/s ↑ ' + size(t.up) + '/s · ratio ' + t.ratio.toFixed(2)), t.message && el('div', { class: 'small warn' }, t.message),
       t.done < t.size && el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * t.done / t.size).toFixed(1) + '%' }))),
       me.admin && [[t.status === 'stopped' || t.status === 'finished' ? 'start' : 'stop'], ['remove', 'Take “' + t.name + '” off rtorrent\'s list? Its files stay on the disk, but it stops seeding.']].map(([a, ask]) =>
-        el('button', { class: a === 'remove' ? 'danger' : '', onclick: act(async () => { if (ask && !confirm(ask)) return; await api('api/admin/torrents/' + t.hash, { action: a }); await load(); }) }, a[0].toUpperCase() + a.slice(1)))))) : el('p', { class: 'empty' }, 'No torrents in your libraries.'));
+        el('button', { class: a === 'remove' ? 'danger' : '', onclick: act(async () => { if (ask && !confirm(ask)) return; await api('api/admin/torrents/' + t.hash, { action: a }); await loadT(); }) }, a[0].toUpperCase() + a.slice(1)))), () => el('p', { class: torErr ? 'warn' : 'empty' }, torErr || 'No torrents in your libraries.'));
+  const states = { queued: 'waiting', running: 'downloading', paused: 'paused', done: 'done', failed: 'failed' };
+  const load = async () => {
+    const d = (await api('api/downloads')).downloads;
+    list.set(d);
+  };
+  const loadT = async () => {
+    const d = await api('api/torrents');
+    torErr = d.error; tors.set(d.torrents);
+  };
+  const loadB = async () => {
+    const d = (await api('api/devices')).devices.filter(x => x.kind === 'browser');
+    brs.replaceChildren(d.length ? el('div', { class: 'list' }, d.map(x => el('div', {}, el('div', { class: 'grow' }, x.name, el('div', { class: 'small dim' }, 'Connected ' + when(x.created) + ' · last seen ' + when(x.lastSeen))),
+      el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Disconnect ' + x.name + '?')) return; await api('api/devices/' + x.id, undefined, 'DELETE'); await loadB(); }) }, 'Remove')))) : '');
   };
   const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = () => no(new Error('The file can\'t be read.')); r.readAsDataURL(f); });
-  box.append(el('section', {}, el('h2', {}, 'Add a torrent'), el('form', { class: 'row', onsubmit: act(async () => {
-    await api('api/torrents', { library: lib.value, magnet: mag.value, file: !mag.value && file.files[0] ? await b64(file.files[0]) : '' }); mag.value = ''; file.value = ''; await load();
-  }, 'Added.') }, el('label', { class: 'f' }, 'Into', lib), el('label', { class: 'f grow' }, 'Magnet link', mag), el('label', { class: 'f' }, 'or a .torrent file', file), el('button', { type: 'submit', class: 'primary' }, 'Add'))),
-    el('section', {}, el('h2', {}, 'Torrents in the libraries'), list));
-  await load(); every(5000, load);
+  box.append(el('section', {}, el('h2', {}, 'Add a download'), el('form', { class: 'row', onsubmit: act(async () => {
+    const r = await api('api/downloads', { library: lib.value, folder: lib.value ? folder.value : '', url: link.value, file: !link.value && file.files[0] ? await b64(file.files[0]) : '' });
+    link.value = ''; file.value = ''; await (r.torrent ? loadT() : load()); return r;
+  }, r => 'Added to ' + r.library + (r.folder ? '/' + r.folder : '') + '.') }, el('label', { class: 'f' }, 'Into', lib), inIt, el('label', { class: 'f grow' }, 'Link', link), el('label', { class: 'f' }, 'or a .torrent file', file), el('button', { type: 'submit', class: 'primary' }, 'Add')),
+    el('datalist', { id: 'systems' }, T.systems.map(s => el('option', { value: s.id }, s.name)))),
+    el('section', {}, el('h2', {}, 'Downloads'), list.el), el('section', {}, el('h2', {}, 'Torrents in the libraries'), tors.el),
+    el('section', {}, el('h2', {}, 'Send from your browser'), el('p', { class: 'dim', style: 'margin-top:0' }, 'The extension (Chrome, Edge, Brave) takes over downloads you start in the browser. The userscript (Tampermonkey) does it for links you click. Press Connect in it, then type its code here.'),
+      el('p', {}, el('a', { href: 'https://github.com/un4ckn0wl3z/delos-ps/releases/latest/download/delos-ps-extension.zip', rel: 'noopener' }, 'Extension (.zip)'), ' · ', el('a', { href: 'delos-ps.user.js' }, 'Userscript')),
+      el('form', { class: 'row', style: 'margin-bottom:14px', onsubmit: act(async () => { const r = await api('api/devices', { code: code.value, kind: 'browser' }); code.value = ''; await loadB(); return r; }, r => r.name + ' is connected.') }, code, el('button', { type: 'submit', class: 'primary' }, 'Connect')), brs));
+  await Promise.all([load(), loadT(), loadB()]); every(3000, () => Promise.all([load(), loadT()]));
 }
 
 async function accountPage(box) {
@@ -190,6 +233,61 @@ async function accountPage(box) {
   box.append(el('section', {}, el('h2', {}, me.user), el('form', { class: 'row', onsubmit: act(async () => { await api('api/me/password', { old: a.value, new: b.value }); a.value = b.value = ''; }, 'Password changed. Other browsers were signed out.') },
     el('label', { class: 'f' }, 'Current password', a), el('label', { class: 'f' }, 'New password', b), el('button', { type: 'submit' }, 'Change')),
     el('p', {}, el('button', { onclick: act(async () => { await api('api/logout', {}); me = null; login(); }) }, 'Sign out')), el('p', { class: 'small dim' }, 'Delos PS ' + me.version)));
+}
+
+async function filesPage(box) {
+  const libs = (await api('api/library')).libraries;
+  if (!libs.length) { box.append(el('p', { class: 'empty' }, 'No library yet. Add one under Admin.')); return; }
+  let at = libs[0].id, entries = [], ticked = new Set(), watching = false;
+  const nameOf = id => (libs.find(l => l.id === id) || {}).name || id;
+  const lib = el('select', { 'aria-label': 'Library', onchange: act(() => open(lib.value)) }, libs.map(l => el('option', { value: l.id }, l.name)));
+  const q = el('input', { type: 'search', placeholder: 'Search in this folder', 'aria-label': 'Search' }), crumbs = el('div', { class: 'crumbs' }), tools = el('div', { class: 'row', style: 'margin:12px 0' }), state = el('div');
+  const all = el('input', { type: 'checkbox', 'aria-label': 'Tick all', onchange: () => { for (const e of seen()) if (all.checked) ticked.add(e.name); else ticked.delete(e.name); draw(); } });
+  const list = paged(25, e => el('div', {}, el('input', { type: 'checkbox', checked: ticked.has(e.name), 'aria-label': e.name, onchange: ev => { if (ev.target.checked) ticked.add(e.name); else ticked.delete(e.name); bar(); } }),
+    el('div', { class: 'grow' }, e.dir ? el('button', { class: 'link', onclick: act(() => open(at + '/' + e.name)) }, e.name + '/') : e.name,
+      el('div', { class: 'small dim' }, [e.title, e.items && e.items + (e.items === 1 ? ' item' : ' items'), when(e.modified), e.torrent && 'torrent'].filter(Boolean).join(' · '))), el('span', { class: 'dim' }, e.size || !e.dir ? size(e.size) : '')), () => el('p', { class: 'empty' }, entries.length ? 'Nothing matches.' : 'This folder is empty.'));
+  const seen = () => entries.filter(e => (e.name + ' ' + (e.title || '')).toLowerCase().includes(q.value.trim().toLowerCase()));
+  const paths = () => [...ticked].map(n => at + '/' + n);
+  const what = () => ticked.size === 1 ? '“' + [...ticked][0] + '”' : ticked.size + ' files and folders';
+  const draw = () => { list.set(seen()); bar(); };
+  const bar = () => {
+    const n = ticked.size; all.checked = n > 0 && seen().every(e => ticked.has(e.name));
+    tools.replaceChildren(el('label', { class: 'c' }, all, n ? n + ' ticked' : 'All'), el('button', { disabled: !n, onclick: act(chooseDest) }, 'Move…'),
+      el('button', { disabled: n !== 1, onclick: act(async () => { const old = [...ticked][0], name = prompt('New name', old); if (!name || name === old) return; await api('api/admin/files/rename', { paths: paths(), name }); await open(at); }) }, 'Rename'),
+      el('button', { class: 'danger', disabled: !n, onclick: act(async () => {
+        const t = entries.some(e => ticked.has(e.name) && e.torrent);
+        if (!confirm('Delete ' + what() + ' from the server?' + (t ? ' The torrents they belong to are taken off rtorrent\'s list too.' : '') + ' This can\'t be undone.')) return;
+        try { await api('api/admin/files/delete', { paths: paths() }); } finally { await open(at); }
+      }, 'Done.') }, 'Delete'),
+      el('span', { class: 'sp' }), el('button', { onclick: act(async () => { const name = prompt('Name of the new folder'); if (!name) return; await api('api/admin/files/mkdir', { to: at, name }); await open(at); }) }, 'New folder'));
+  };
+  const trail = (path, go) => path.split('/').map((p, i, a) => [i > 0 && ' / ', i < a.length - 1 ? el('button', { class: 'link', type: 'button', onclick: act(() => go(a.slice(0, i + 1).join('/'))) }, i ? p : nameOf(p)) : el('b', {}, i ? p : nameOf(p))]).flat();
+  const get = dir => api('api/admin/files?dir=' + encodeURIComponent(dir));
+  async function open(dir) {
+    const d = await get(dir);
+    at = dir; entries = d.entries; ticked = new Set(); lib.value = dir.split('/')[0]; if (d.dir !== open.last) { q.value = ''; list.first(); } open.last = d.dir;
+    crumbs.replaceChildren(...trail(at, open).filter(Boolean), el('span', { class: 'dim small' }, ' · ' + size(d.free) + ' free')); draw(); job(d.job);
+  }
+  const job = j => {
+    state.replaceChildren(...[j.running && el('p', {}, 'Moving ' + (j.current || '') + (j.total ? ' · ' + size(j.done) + ' of ' + size(j.total) : ''), j.total > 0 && el('div', { class: 'bar' }, el('i', { style: 'width:' + (100 * j.done / j.total).toFixed(1) + '%' }))), ...j.notes.map(n => el('p', { class: 'warn small' }, n))].filter(Boolean));
+    if (j.running && !watching) { watching = true; const mine = run, t = setInterval(async () => { if (mine !== run) { clearInterval(t); return; } const d = await get(at).catch(() => null); if (!d) return; if (!d.job.running) { clearInterval(t); watching = false; await open(at).catch(() => {}); } else job(d.job); }, 1000); }
+  };
+  async function chooseDest() {
+    const moving = paths(), names = new Set(ticked), from = at, where = el('div', { class: 'crumbs' }), dirs = el('div', { style: 'max-height:45vh;overflow:auto;margin:12px 0' }), dlg = el('dialog', {});
+    let to = at;
+    const see = async dir => {
+      const d = await get(dir); to = dir; where.replaceChildren(...trail(dir, see).filter(Boolean));
+      const l = d.entries.filter(e => e.dir && !(dir === from && names.has(e.name)) && !e.title);
+      dirs.replaceChildren(l.length ? el('div', { class: 'list' }, l.map(e => el('div', {}, el('button', { class: 'link', type: 'button', onclick: act(() => see(dir + '/' + e.name)) }, e.name + '/')))) : el('p', { class: 'dim' }, 'No folders in here.'));
+    };
+    const pick = el('select', { 'aria-label': 'Library', onchange: act(() => see(pick.value)) }, libs.map(l => el('option', { value: l.id, selected: l.id === at.split('/')[0] }, l.name)));
+    dlg.append(el('h2', {}, 'Move ' + what() + ' to'), el('div', { class: 'row' }, pick, el('button', { onclick: act(async () => { const name = prompt('Name of the new folder'); if (!name) return; await api('api/admin/files/mkdir', { to, name }); await see(to); }) }, 'New folder')), el('div', { style: 'margin-top:12px' }, where), dirs,
+      el('div', { class: 'row' }, el('button', { class: 'primary', onclick: act(async () => { if (to === from) throw new Error('They are in that folder already.'); await api('api/admin/files/move', { paths: moving, to }); dlg.close(); await open(from); }) }, 'Move here'), el('button', { onclick: () => dlg.close() }, 'Cancel')));
+    dlg.addEventListener('close', () => dlg.remove()); await see(at); document.body.append(dlg); dlg.showModal();
+  }
+  q.addEventListener('input', () => { list.first(); draw(); });
+  box.append(el('section', {}, el('div', { class: 'row' }, libs.length > 1 && lib, el('div', { class: 'grow' }, Object.assign(q, { style: 'width:100%' }))), el('div', { style: 'margin-top:12px' }, crumbs), tools, state, list.el));
+  await open(at);
 }
 
 async function adminPage(box) {
@@ -210,21 +308,21 @@ async function adminPage(box) {
     el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Take ' + l.name + ' off the list? The files stay.')) return; await api('api/admin/libraries/' + l.id, undefined, 'DELETE'); again(); }) }, 'Remove')))) : el('p', { class: 'empty' }, 'No folder yet.'),
     el('form', { class: 'row', style: 'margin-top:12px', onsubmit: act(async () => { await api('api/admin/libraries', { name: ln.value, path: lp.value, type: lh.value }); again(); }) }, el('label', { class: 'f' }, 'Name', ln), el('label', { class: 'f' }, 'Holds', lh), el('label', { class: 'f grow' }, 'Folder on the server', lp), el('button', { type: 'submit', class: 'primary' }, 'Add'),
       el('button', { type: 'button', onclick: act(async () => { await api('api/admin/rescan', {}); again(); }) }, 'Scan again')),
-    L.skipped.length > 0 && el('details', { style: 'margin-top:12px' }, el('summary', {}, L.skipped.length + ' files could not be read'), el('div', { class: 'small dim' }, L.skipped.map(s => el('div', {}, s.file + ': ' + s.reason))))));
+    L.skipped.length > 0 && el('details', { style: 'margin-top:12px' }, el('summary', {}, L.skipped.length + ' files could not be read'), (() => { const p = paged(25, s => el('div', { class: 'small dim' }, el('div', { class: 'grow' }, s.file + ': ' + s.reason)), ''); p.set(L.skipped); return p.el; })())));
 
   const un = el('input', { required: true, autocomplete: 'off' }), upw = el('input', { type: 'password', autocomplete: 'new-password', placeholder: 'empty = made up for you' });
   const shown = el('p', { class: 'good' });
   const user = u => {
     const set = b => act(async () => { const r = await api('api/admin/users/' + encodeURIComponent(u.name), b()); if (r.password) { shown.textContent = 'New password for ' + u.name + ': ' + r.password; return; } again(); });
     const boxes = L.libraries.map(l => el('label', { class: 'c' }, el('input', { type: 'checkbox', value: l.id, checked: !u.libraries || u.libraries.includes(l.id) }), l.name));
-    return el('div', {}, el('div', { class: 'grow' }, u.name + ' ', u.admin && el('span', { class: 'badge' }, 'admin'), u.downloader && !u.admin && el('span', { class: 'badge' }, 'may add torrents'), el('div', { class: 'small dim' }, 'last seen ' + when(u.lastSeen) + ' · ' + U.devices.filter(d => d.user === u.name).length + (U.devices.filter(d => d.user === u.name).length === 1 ? ' console' : ' consoles')),
+    return el('div', {}, el('div', { class: 'grow' }, u.name + ' ', u.admin && el('span', { class: 'badge' }, 'admin'), u.downloader && !u.admin && el('span', { class: 'badge' }, 'may add downloads'), el('div', { class: 'small dim' }, 'last seen ' + when(u.lastSeen) + ' · ' + U.devices.filter(d => d.user === u.name && d.kind !== 'browser').length + (U.devices.filter(d => d.user === u.name && d.kind !== 'browser').length === 1 ? ' console' : ' consoles')),
       !u.admin && L.libraries.length > 1 && el('details', {}, el('summary', { class: 'small' }, 'Libraries'), boxes, el('button', { onclick: set(() => { const ids = boxes.map(b => b.firstChild).filter(b => b.checked).map(b => b.value); return ids.length === boxes.length ? { allLibraries: true } : { libraries: ids }; }) }, 'Save'))),
-      !u.admin && el('button', { onclick: set(() => ({ downloader: !u.downloader })) }, u.downloader ? 'No torrents' : 'Allow torrents'),
+      !u.admin && el('button', { onclick: set(() => ({ downloader: !u.downloader })) }, u.downloader ? 'No downloads' : 'Allow downloads'),
       el('button', { onclick: set(() => ({ admin: !u.admin })) }, u.admin ? 'Not admin' : 'Make admin'),
       el('button', { onclick: ev => { if (confirm('Make a new password for ' + u.name + '? They are signed out everywhere; consoles stay paired.')) set(() => ({ password: '' }))(ev); } }, 'New password'),
       u.name !== me.user && el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Delete ' + u.name + ' and their consoles?')) return; await api('api/admin/users/' + encodeURIComponent(u.name), undefined, 'DELETE'); again(); }) }, 'Delete'));
   };
-  box.append(el('section', {}, el('h2', {}, 'Users'), shown, el('div', { class: 'list' }, U.users.map(user)), el('form', { class: 'row', style: 'margin-top:12px', onsubmit: act(async () => {
+  box.append(el('section', {}, el('h2', {}, 'Users'), shown, (() => { const p = paged(10, user, ''); p.set(U.users); return p.el; })(), el('form', { class: 'row', style: 'margin-top:12px', onsubmit: act(async () => {
     const n = un.value, r = await api('api/admin/users', { name: n, password: upw.value }); if (r.password) alert('Password for ' + n + ' (shown once): ' + r.password); again();
   }) }, el('label', { class: 'f' }, 'New user', un), el('label', { class: 'f' }, 'Password', upw), el('button', { type: 'submit', class: 'primary' }, 'Add'))));
 
@@ -260,7 +358,7 @@ async function logsPage(box) {
   };
   const draw = () => { const low = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40, s = q.value.toLowerCase(); pre.textContent = lines.filter(l => l.toLowerCase().includes(s)).join('\n'); if (low) pre.scrollTop = pre.scrollHeight; };
   q.addEventListener('input', draw);
-  box.append(el('div', { class: 'row', style: 'margin-bottom:12px' }, q, el('a', { href: 'api/admin/logs/download?all=1' }, 'Download all')), pre);
+  box.append(el('div', { class: 'row', style: 'margin-bottom:12px' }, q, el('a', { href: 'api/admin/logs/download?all=1' }, 'Download all'), el('button', { class: 'danger', onclick: act(async () => { if (!confirm('Delete all logs, the earlier days too? This can\'t be undone.')) return; await api('api/admin/logs', undefined, 'DELETE'); lines = []; await load(); draw(); }) }, 'Clear logs')), pre);
   await load(); pre.scrollTop = pre.scrollHeight; every(2000, load);
 }
 

@@ -10,7 +10,7 @@
 Host your own PS4 and PS5 packages on a seedbox and install them on your console over the network. Delos PS is a sibling of [Delos](https://github.com/un4ckn0wl3z/delos) and shares its code for users, HTTPS, rtorrent, logs and updates.
 
 > [!NOTE]
-> **Early days (0.3).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
+> **Early days (0.4).** It runs on a real PS5, tried on firmware **14.42** only. Other firmware may work but has not been tried.
 >
 > | On a PS5 with 14.42 | |
 > |---|---|
@@ -74,9 +74,11 @@ The games shown are made up.
 | Game information | story, year, genres, score and pictures from IGDB; box art for ROMs without a key |
 | Consoles | paired with a six-digit code; each has its own key that you can remove |
 | Installs | progress, cancel, history, signed links that expire |
-| Torrents | add a magnet or `.torrent` through your rtorrent |
+| Downloads | http and https links straight into a library, with resume; magnets and `.torrent` files through your rtorrent |
+| Your browser | an extension and a userscript that send downloads to the server |
+| Files | admins move, rename and delete what is in the libraries |
 | HTTPS | on the same port as http; Let's Encrypt through Cloudflare DNS |
-| Upkeep | logs, restart from the web page, self-update from GitHub releases |
+| Upkeep | logs you can search, download and clear, restart from the web page, self-update from GitHub releases |
 
 ## Install
 
@@ -139,7 +141,7 @@ Under **Admin → Libraries**, add a folder that holds **Homebrew**, or change w
 
 - A payload has full rights on the console. Only put ones you trust there: every user who sees the library can run them, and so can anyone on your home network who opens the payload's page.
 - Copying again fetches only the files that changed. Other files in the folder on the console, such as saves, stay.
-- In a library of games, payloads and folders are ignored. Only admins may add torrents to a homebrew library.
+- In a library of games, payloads and folders are ignored. Only admins may add downloads to a homebrew library, and only on the server's own page.
 
 ## ROMs
 
@@ -165,6 +167,49 @@ Under **Admin → Game information**:
 - **[IGDB](https://www.igdb.com)** adds the story, year, genres, maker, score and pictures, for ROMs and for PS4 and PS5 games. It is free for non-commercial use and needs a key: register an application at [dev.twitch.tv/console](https://dev.twitch.tv/console), then copy its Client ID and secret.
 
 Everything found is kept on your server. When the name isn't close enough nothing is filled in; an admin can choose the right game with **Find it on IGDB**. Arcade sets have short code names and have to be matched by hand.
+
+## Downloads
+
+**Downloads** takes http, https and magnet links, and `.torrent` files. Admins can use it, and users an admin allows to.
+
+- A link goes to the library and folder you choose, or, for packages and most cartridge ROMs, where its name says it belongs.
+- Three run at a time. They go on where they stopped after a break or a restart, when the site allows it. If a link has expired, **New link** carries on with a fresh one.
+- Nothing is written over. A file of the same name gets a number, one of the same name and size isn't fetched again.
+- Archives stay as they are: a `.pkg` inside a `.zip` or `.rar` has to be unpacked by you.
+- The server only fetches from the internet, never from itself or its own network.
+
+### From your browser
+
+| | Extension | Userscript |
+|---|---|---|
+| For | Chrome, Edge, Brave | Tampermonkey |
+| Takes over | every download that starts in the browser, buttons and redirects too | clicks on links to files; it asks first |
+| Also | right-click a link, all links on a page, a pasted link | all links on a page, the next link you click |
+| Get it | `delos-ps-extension.zip` from the [latest release](https://github.com/un4ckn0wl3z/delos-ps/releases/latest); unpack it, open `chrome://extensions`, turn on Developer mode, **Load unpacked** | **Downloads → Userscript** on your server |
+
+<p align="center">
+  <img src="docs/images/browser-userscript.png" alt="The userscript asking where a clicked file should go" width="62%">
+  &nbsp;
+  <img src="docs/images/browser-extension.png" alt="The extension's popup" width="30%">
+</p>
+
+1. Press **Connect** in the extension's options, or **Connect to the server** in the Tampermonkey menu. It shows a code.
+2. Type the code on the server's page, under **Downloads → Send from your browser**.
+
+- The browser gets a key that can only add and manage downloads. Remove it on the same page.
+- The page's address, the browser's name and the site's cookies go along, so files behind a sign-in work. Cookies are forgotten when the download is done. If your server's address is `http://`, cookies are not sent unless you allow it, because others on the way could read them.
+- Links made for one browser or one address, and downloads a page builds by itself, can't be handed over. Keep those in the browser: Alt+click, or **Let the browser do it**.
+
+## Files
+
+**Files** shows admins what is in each library, to move, rename and delete, or to make folders.
+
+<img src="docs/images/server-files.png" alt="The Files page with two files ticked" width="100%">
+
+- Moving between disks copies first and deletes the original after. Nothing is written over.
+- A torrent follows the files it seeds. If only a part of it is moved or deleted, or its file is renamed, it is taken off rtorrent's list.
+- What a console or a download is using can't be moved or deleted.
+- Deleting is for good; there is no bin.
 
 ## Good to know
 

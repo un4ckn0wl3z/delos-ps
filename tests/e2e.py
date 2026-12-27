@@ -2,7 +2,7 @@
 """Server and payload together, on Linux: made-up packages, pairing, the three download
 routes, a connection that keeps dropping, and the doors that must stay shut.
 The console's installer is played by a script that reads the URL in ranges."""
-import hashlib, http.cookiejar, json, os, re, shutil, signal, socket, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, shutil, signal, socket, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xmlrpc.client
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 W = tempfile.mkdtemp(prefix="delosps-")
@@ -105,7 +105,7 @@ class Sites(http.server.BaseHTTPRequestHandler):
         self.out(BOX if p.endswith("/Night Rails 2 (World).png") else b"no", 200 if p.endswith("/Night Rails 2 (World).png") else 404)
 import urllib.parse
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 9923), Sites).serve_forever, daemon=True).start()
-env = dict(os.environ, DELOSPS_IGDB_URL="http://127.0.0.1:9923", DELOSPS_TWITCH_URL="http://127.0.0.1:9923/token", DELOSPS_IGDB_IMG_URL="http://127.0.0.1:9923/img", DELOSPS_ART_URL="http://127.0.0.1:9923/art", DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1")
+env = dict(os.environ, DELOSPS_IGDB_URL="http://127.0.0.1:9923", DELOSPS_TWITCH_URL="http://127.0.0.1:9923/token", DELOSPS_IGDB_IMG_URL="http://127.0.0.1:9923/img", DELOSPS_ART_URL="http://127.0.0.1:9923/art", DELOSPS_UPDATE_URL="http://127.0.0.1:1/", DELOSPS_RTORRENT="scgi://127.0.0.1:1", DELOSPS_DOWNLOAD_LAN="1")
 def server():
     p = subprocess.Popen([f"{W}/server", "-root", games, "-data", f"{W}/data", "-pass", "secret123", "-listen", f":{SP}", "-tls-cert", f"{W}/s.crt", "-tls-key", f"{W}/s.key"], env=env, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL)
     procs.append(p); return p
@@ -354,19 +354,155 @@ try:
     check("a changed link is refused", req(plain, f"http://127.0.0.1:{SP}{tok.replace('.proxy.', '.http.')}")[0] == 403)
     check("the proxy is not open", P("/p/" + "0" * 32 + tok)[0] == 403)
 
+    # ---- downloads over http, and browsers that send them ---
+    big = os.urandom(6_000_000); seen = {"cookie": [], "ref": [], "ua": [], "ranges": [], "cuts": 2, "etag": '"one"', "rt": []}
+    slow = threading.Event()
+    class Files(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            p = self.path.split("?")[0]; h = self.headers; seen["ranges"].append((p, h.get("Range"), h.get("If-Range")))
+            def out(b, c=200, **k):
+                self.send_response(c)
+                for a, v in k.items(): self.send_header(a.replace("_", "-"), v)
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            if p == "/login": return out(b"<html>sign in</html>", Content_Type="text/html")
+            if p == "/gone": return out(b"", 404)
+            if p == "/hop": return out(b"", 302, Location="http://localhost:9924/get")
+            if p == "/get":
+                seen["cookie"].append(h.get("Cookie")); seen["ref"].append(h.get("Referer")); seen["ua"].append(h.get("User-Agent"))
+                return out(b"R" * 500, Content_Disposition="attachment; filename=\"../../Tiny: Cave 2 (World).nes\"")
+            if p == "/t.torrent": return out(b"d4:infod4:name1:aee", Content_Type="application/x-bittorrent")
+            if p == "/plain.zip": return out(b"Z" * 1000)
+            start = int(h["Range"][6:-1]) if h.get("Range") and h.get("If-Range", seen["etag"]) == seen["etag"] else 0
+            self.send_response(206 if start else 200); self.send_header("ETag", seen["etag"])
+            if start: self.send_header("Content-Range", f"bytes {start}-{len(big) - 1}/{len(big)}")
+            self.send_header("Content-Length", str(len(big) - start)); self.end_headers()
+            if p == "/slow.pkg":
+                self.wfile.write(big[start:start + 1_000_000]); self.wfile.flush(); slow.wait(20); 
+                try: self.wfile.write(big[start + 1_000_000:])
+                except OSError: pass
+                return
+            if seen["cuts"] and p == "/big.pkg": seen["cuts"] -= 1; self.wfile.write(big[start:start + 2_000_000]); self.connection.shutdown(2); return
+            self.wfile.write(big[start:])
+    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 9924), Files).serve_forever, daemon=True).start()
+    F = "http://127.0.0.1:9924"; dl = f"{W}/dl"; os.makedirs(dl + "/Famicom")
+    S("/api/admin/libraries", {"name": "In", "path": dl, "type": "roms"}); ls = {l["name"]: l["id"] for l in S("/api/library")[1]["libraries"]}
+    def D(url, op=web, headers={}, **k): return S("/api/downloads", dict(url=url, **k), op=op, headers=headers)
+    def one(id): return next((x for x in S("/api/downloads")[1]["downloads"] if x["id"] == id), {})
+    def until(id, *st, secs=30):
+        for _ in range(secs * 10):
+            x = one(id)
+            if x.get("state") in st: return x
+            time.sleep(.1)
+        return x
+    c, a = D(F + "/big.pkg?key=secret", library=ls["In"], folder="snes/Hacks"); x = until(a["id"], "done", "failed")
+    check("downloads: a file that keeps breaking off is resumed", x["state"] == "done" and open(dl + "/snes/Hacks/big.pkg", "rb").read() == big and ("/big.pkg", "bytes=2000000-", '"one"') in seen["ranges"], (x, seen["ranges"]))
+    check("downloads: the list has no whole links and no leftovers", "secret" not in json.dumps(S("/api/downloads")[1]) and os.listdir(dl + "/snes/Hacks") == ["big.pkg"])
+    ck = [{"name": "sid", "value": "42", "domain": "localhost", "hostOnly": True, "path": "/"}, {"name": "other", "value": "9", "domain": "example.com", "path": "/"}]
+    c, a = D(F + "/hop", library=ls["In"], folder="nes", page="https://site.example/x", agent="Test/1", cookies=ck); x = until(a["id"], "done", "failed")
+    check("downloads: cookies go to their own site only, with page and browser", (seen["cookie"], seen["ref"], seen["ua"]) == (["sid=42"], ["https://site.example/x"], ["Test/1"]), seen["cookie"])
+    check("downloads: the site's name is made safe", x["name"] == "Tiny_ Cave 2 (World).nes" and os.path.isfile(dl + "/nes/Tiny_ Cave 2 (World).nes"), x)
+    check("downloads: cookies are forgotten afterwards", "sid" not in open(f"{W}/data/downloads.json").read())
+    for _ in range(50):
+        r = [i for i in S("/api/library")[1]["items"] if i["library"] == ls["In"]]
+        if r: break
+        time.sleep(.1)
+    check("downloads: what came in is in the library", [i["title"] for i in r if i["platform"] == "NES"] == ["Tiny_ Cave 2"], r)
+    for u, w in (("/login", "web page"), ("/gone", "404")):
+        c, a = D(F + u, library=ls["In"]); x = until(a["id"], "failed", "done"); check(f"downloads: {w} is a plain failure", x["state"] == "failed" and w in x["note"], x)
+    S("/api/downloads/" + a["id"], {"action": "resume", "url": F + "/plain.zip"}); check("downloads: a new link takes over", until(a["id"], "done", "failed")["state"] == "done")
+    c, a = D(F + "/plain.zip", library=ls["In"]); check("downloads: the same file isn't fetched twice", "already" in until(a["id"], "done", "failed")["note"])
+    open(dl + "/plain.zip", "wb").write(b"mine"); c, a = D(F + "/plain.zip", library=ls["In"]); x = until(a["id"], "done", "failed"); check("downloads: nothing is written over", x["name"] == "plain (2).zip" and open(dl + "/plain.zip").read() == "mine", x)
+    check("downloads: bad asks", [D(u, library=l, folder=f)[0] for u, l, f in ((F + "/a", ls["In"], "../x"), ("file:///etc/passwd", ls["In"], ""), ("ftp://a/b", ls["In"], ""), (F + "/a", "nope", ""), (F + "/what.zip", "", ""))] == [400] * 5)
+    c, a = D(F + "/Some%20Game.nes"); check("downloads: the library is found by the name", c == 200 and (a["library"], a["folder"]) in (("In", "Famicom"), ("In", "nes"), ("Retro", "nes")), a); S("/api/downloads/" + a["id"], {"action": "remove"})
+    c, a = D(F + "/slow.pkg", library=ls["In"], folder="s")
+    for _ in range(100):
+        if one(a["id"])["done"] >= 1_000_000: break
+        time.sleep(.1)
+    S("/api/downloads/" + a["id"], {"action": "pause"}); time.sleep(.5); x = one(a["id"]); part = [f for f in os.listdir(dl + "/s") if f.endswith(".part")]
+    check("downloads: pause keeps the part", x["state"] == "paused" and len(part) == 1 and os.path.getsize(f"{dl}/s/{part[0]}") == 1_000_000, x)
+    seen["etag"] = '"two"'; slow.set(); S("/api/downloads/" + a["id"], {"action": "resume"}); x = until(a["id"], "done", "failed")
+    check("downloads: a file that changed meanwhile starts over", x["state"] == "done" and open(dl + "/s/slow.pkg", "rb").read() == big, x)
+    slow.clear(); c, a = D(F + "/slow.pkg", library=ls["In"], folder="r"); time.sleep(1.5); S("/api/downloads/" + a["id"], {"action": "remove"}); time.sleep(.5); check("downloads: remove takes the part along", os.listdir(dl + "/r") == [] and not one(a["id"]))
+    def rtd():
+        k = socket.socket(); k.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); k.bind(("127.0.0.1", 9926)); k.listen()
+        while True:
+            c, _ = k.accept(); c.settimeout(1); b = b""
+            try:
+                while b"</methodCall>" not in b: b += c.recv(65536)
+            except OSError: pass
+            seen["rt"].append(b); r = xmlrpc.client.dumps((seen.get("tor", []) if b"d.multicall2" in b else 0,), methodresponse=True).encode()
+            c.sendall(b"Status: 200 OK\r\nContent-Type: text/xml\r\nContent-Length: " + str(len(r)).encode() + b"\r\n\r\n" + r); c.close()
+    threading.Thread(target=rtd, daemon=True).start(); S("/api/admin/settings", {"rtorrent": "scgi://127.0.0.1:9926"})
+    c, a = D(F + "/t.torrent", library=ls["In"], folder="tt"); x = until(a["id"], "done", "failed")
+    check("downloads: a .torrent goes to rtorrent", x["note"] == "handed to rtorrent" and any(b"load.raw_start" in b and f"{dl}/tt".encode() in b for b in seen["rt"]), (x, seen["rt"]))
+    c, a = D("magnet:?xt=urn:btih:" + "a" * 40, library=ls["In"]); check("downloads: so does a magnet link", c == 200 and a["torrent"] and any(b"magnet:?xt" in b for b in seen["rt"]), a); S("/api/admin/settings", {"rtorrent": ""})
+    # A browser pairs like a console, for the downloads alone.
+    pf = lambda p, b: req(plain, f"http://127.0.0.1:{SP}{p}", b, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    sec, code = pf("/api/pair/start", "kind=browser&name=Chrome")[1].decode().split()
+    check("browser: a console's form doesn't take its code", S("/api/devices", {"code": code})[0] == 400 and S("/api/devices", {"code": code, "kind": "browser"})[0] == 200)
+    bk = pf("/api/pair/poll", "secret=" + sec)[1].decode().strip(); BH = {"Authorization": "Bearer " + bk}
+    t = S("/api/downloads/targets", op=plain, headers=BH); check("browser: sees where it can send", t[0] == 200 and "pkg" in t[1]["auto"] and hid not in [l["id"] for l in t[1]["libraries"]], t)
+    check("browser: its key opens nothing else", [S(p, op=plain, headers=BH)[0] for p in ("/api/library", "/api/devices", "/api/torrents", "/api/admin/settings", "/api/history")] == [401] * 5 and S("/api/devices", {"code": "1"}, op=plain, headers=BH)[0] == 401)
+    check("browser: a console's key can't add downloads", S("/api/downloads", op=plain, headers=B)[0] == 401)
+    check("browser: a changed prefix is no key", S("/api/library", op=plain, headers={"Authorization": "Bearer ps_" + bk[3:]})[0] == 401)
+    check("browser: not into homebrew", D(F + "/x.elf", op=plain, headers=BH, library=hid)[0] == 403)
+    c, a = D(F + "/plain.zip", op=plain, headers=BH, library=ls["In"], folder="b"); check("browser: sends a link", until(a["id"], "done", "failed")["state"] == "done")
+    c, b, h = req(plain, f"http://127.0.0.1:{SP}/delos-ps.user.js"); check("userscript: has the server's address, and no key", f"'http://127.0.0.1:{SP}'".encode() in b and b"__" not in b.replace(b"__proto__", b"") and "javascript" in h["Content-Type"])
+    check("userscript: a made-up host is refused", req(plain, f"http://127.0.0.1:{SP}/delos-ps.user.js", headers={"Host": "a';alert(1)//"})[0] in (400, 404))
+
+    # ---- files, for admins ---
+    fd = f"{W}/fm"; f2 = f"{W}/fm2"; os.makedirs(fd + "/snes/sub"); os.makedirs(f2); os.symlink("/etc", fd + "/etc")
+    for n in ("a.sfc", "b.sfc", "sub/c.sfc"): open(f"{fd}/snes/{n}", "wb").write(n.encode() * 50)
+    for n, p in (("Fm", fd), ("Fm2", f2)): S("/api/admin/libraries", {"name": n, "path": p, "type": "roms"})
+    fl = {l["name"]: l["id"] for l in S("/api/library")[1]["libraries"]}; A, A2 = fl["Fm"], fl["Fm2"]
+    def FM(what, **k): return S("/api/admin/files/" + what, k)
+    def FL(d): return S("/api/admin/files?dir=" + urllib.parse.quote(d))
+    def settle():
+        for _ in range(100):
+            j = FL(A)[1]["job"]
+            if not j["running"]: return j
+            time.sleep(.05)
+    S("/api/admin/settings", {"rtorrent": "off"})
+    e = FL(A + "/snes")[1]; check("files: listed, folders first, with titles", [(x["name"], x["dir"], x.get("title")) for x in e["entries"]] == [("sub", True, None), ("a.sfc", False, "a"), ("b.sfc", False, "b")], e)
+    check("files: no way out of the library", FL(A + "/../..")[1].get("dir") == "" and FL(A + "/etc/ssl")[0] == 404 and FL(A + "/etc")[0] == 404 and FM("delete", paths=[A + "/etc/hostname"])[0] == 400 and FM("rename", paths=[A + "/snes/a.sfc"], name="../../zzx")[0] == 200 and "zzx" not in os.listdir(W))
+    os.rename([f"{fd}/snes/{n}" for n in os.listdir(fd + "/snes") if "zzx" in n][0], fd + "/snes/a.sfc")
+    check("files: not a whole library, not nothing", FM("delete", paths=[A])[0] == 400 and FM("delete", paths=[])[0] == 400 and os.path.isdir(fd))
+    FM("mkdir", to=A2, name="new"); open(f2 + "/new/a.sfc", "w").write("other"); c, _ = FM("move", paths=[A + "/snes/a.sfc", A + "/snes/sub"], to=A2 + "/new"); j = settle()
+    check("files: moved to another library, nothing written over", c == 200 and j["moved"] == 2 and sorted(os.listdir(f2 + "/new")) == ["a (2).sfc", "a.sfc", "sub"] and open(f2 + "/new/a.sfc").read() == "other", (j, os.listdir(f2 + "/new")))
+    check("files: a folder can't go into itself", FM("move", paths=[A2 + "/new"], to=A2 + "/new/sub")[0] == 400)
+    check("files: renaming never replaces", FM("rename", paths=[A2 + "/new/a.sfc"], name="a (2).sfc")[0] == 400 and FM("rename", paths=[A + "/snes/b.sfc"], name="B2.sfc")[0] == 200 and os.path.exists(fd + "/snes/B2.sfc"))
+    FM("delete", paths=[A + "/etc"]); check("files: deleting a link leaves what it points to", not os.path.lexists(fd + "/etc") and os.path.isfile("/etc/passwd"))
+    slow.clear(); c, a = D(F + "/slow.pkg", library=A, folder="dl"); time.sleep(1.5)
+    check("files: an unfinished download stays put", FM("delete", paths=[A + "/dl"])[0] == 400 and FM("move", paths=[A + "/dl"], to=A2)[0] == 400); S("/api/downloads/" + a["id"], {"action": "remove"}); slow.set()
+    row = lambda h, n, b: [h, n, 9, 9, 0, 0, 1, "", b, "", 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, os.path.dirname(b), "", 0, 0, 1]
+    os.makedirs(fd + "/tor/inner"); open(fd + "/tor/inner/z.sfc", "w").write("z"); open(fd + "/tor/y.sfc", "w").write("y")
+    seen["tor"] = [row("A" * 40, "Tor", fd + "/tor")]; seen["rt"].clear(); S("/api/admin/settings", {"rtorrent": "scgi://127.0.0.1:9926"})
+    c, _ = FM("move", paths=[A + "/tor"], to=A2); j = settle(); did = b"".join(seen["rt"])
+    check("files: a torrent follows its files", c == 200 and os.path.isdir(f2 + "/tor") and b"d.directory_base.set" in did and f"{f2}/tor".encode() in did and did.rindex(b"d.start") > did.index(b"d.stop") and b"d.erase" not in did, (j, did))
+    seen["tor"] = [row("A" * 40, "Tor", f2 + "/tor")]; seen["rt"].clear(); FM("move", paths=[A2 + "/tor/inner"], to=A); j = settle()
+    check("files: a torrent in part is let go, and it says so", b"d.erase" in b"".join(seen["rt"]) and "no longer seeds" in j["notes"][0], j)
+    S("/api/admin/settings", {"rtorrent": "scgi://127.0.0.1:1"}); check("files: with a silent rtorrent nothing moves", FM("delete", paths=[A + "/inner"])[0] == 400 and os.path.isdir(fd + "/inner")); S("/api/admin/settings", {"rtorrent": "off"})
+    check("files: deleted", FM("delete", paths=[A + "/inner", A + "/snes"])[1]["n"] == 2 and not os.path.exists(fd + "/snes")); S("/api/admin/settings", {"rtorrent": ""})
+    check("files: admins only", S("/api/admin/files?dir=" + A, op=plain, headers=BH)[0] == 401)
+    n = len(S("/api/admin/logs")[1]["lines"]); S("/api/admin/logs", method="DELETE"); l = S("/api/admin/logs")[1]
+    check("logs: cleared, and who did it is written down", n > 20 and 1 <= len(l["lines"]) < 8 and "admin DELETE /api/admin/logs" in l["lines"][0]["text"] and l["files"][0]["size"] < 3000, l)
+    for i in ("Fm", "Fm2", "In"): S("/api/admin/libraries/" + {**ls, **fl}[i], method="DELETE")
+
     # ---- who sees what ---
     S("/api/admin/users", {"name": "kid", "password": "kidkid1"}); S("/api/admin/users/kid", {"libraries": []})
     k = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     S("/api/login", {"username": "kid", "password": "kidkid1"}, op=k)
     check("a user without libraries sees nothing", S("/api/library", op=k)[1]["items"] == [] and req(k, f"http://127.0.0.1:{SP}/api/icon/{g['id']}")[0] == 404 and pic(g, k)[0] == 404)
+    check("files and logs are for admins", S("/api/admin/files?dir=x", op=k)[0] == 403 and S("/api/admin/logs", method="DELETE", op=k)[0] == 403)
     check("a user is no admin", S("/api/admin/settings", {"linkHours": 1}, op=k)[0] == 403 and S("/api/torrents", op=k)[0] == 403)
     S("/api/admin/users/kid", {"downloader": True, "libraries": [hid]}); check("only admins add torrents to homebrew", S("/api/torrents", {"library": hid, "magnet": "magnet:?xt=1"}, op=k)[0] == 403)
     check("settings are checked", S("/api/admin/settings", {"linkHours": 0})[0] == 400 and S("/api/admin/settings", {"linkHours": 5})[1]["rescanMins"] == 10)
     check("no rtorrent is said plainly", S("/api/torrents")[1]["error"] != "")
-    dev = S("/api/devices")[1]["devices"][0]["id"]
+    dev = next(d["id"] for d in S("/api/devices")[1]["devices"] if not d.get("kind"))
     check("someone else's console stays", S("/api/devices/" + dev, method="DELETE", op=k)[0] == 404)
     S("/api/devices/" + dev, method="DELETE")
-    check("a removed console is out", P("/api/library")[0] == 401)
+    x = P("/api/library"); check("a removed console is out", x[0] == 401, x)
 
     # ---- certificates and restarts of the payload ---
     P("/api/config", f"server=https://127.0.0.1:{SP}")
@@ -383,15 +519,20 @@ try:
 
     # ---- by IP address, with the certificate the server makes itself ---
     own = [f"{W}/server", "-root", games, "-pass", "secret123", "-listen", f":{SP + 1}", "-data"]
+    oenv = {k: v for k, v in env.items() if k != "DELOSPS_DOWNLOAD_LAN"}
     def own_server(d):
-        p = subprocess.Popen(own + [f"{W}/{d}"], env=env, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL); procs.append(p); time.sleep(2); return p
+        p = subprocess.Popen(own + [f"{W}/{d}"], env=oenv, stderr=open(f"{W}/server.log", "a"), stdout=subprocess.DEVNULL); procs.append(p); time.sleep(2); return p
     o = own_server("own1"); ip = f"127.0.0.1:{SP + 1}"
     P("/api/config", f"server=https://{ip}&tls_verify=1"); c, b = P("/api/pair/start", "name=PS5")
     check("https by IP: a home-made certificate is refused at first", c == 502 and "turn off" in b, b)
     P("/api/config", "tls_verify=0"); c, code = P("/api/pair/start", "name=PS5"); check("https by IP: pairs with the check off", c == 200, code)
     j2 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     def own_api(p, b=None): return req(j2, f"http://{ip}{p}", None if b is None else json.dumps(b))
-    own_api("/api/login", {"username": "admin", "password": "secret123"}); own_api("/api/devices", {"code": code}); P("/api/pair/poll", "")
+    own_api("/api/login", {"username": "admin", "password": "secret123"})
+    for a in ("127.0.0.1", "localhost", "[::ffff:127.0.0.1]"): own_api("/api/downloads", {"library": json.loads(own_api("/api/library")[1])["libraries"][0]["id"], "url": f"http://{a}:9924/big.pkg"})
+    time.sleep(1); ds = json.loads(own_api("/api/downloads")[1])["downloads"]
+    check("downloads: the seedbox itself is out of reach", len(ds) == 3 and all(x["state"] == "failed" and "not on the internet" in x["note"] for x in ds), ds)
+    own_api("/api/devices", {"code": code}); P("/api/pair/poll", "")
     c, b, got = install("proxy", next(i for i in json.loads(P("/api/library")[1])["items"] if i["file"] == "game.pkg"))
     check("https by IP: installs through the proxy", got and got[2] == want, (c, b, got))
     before = ssl.get_server_certificate(("127.0.0.1", SP + 1))

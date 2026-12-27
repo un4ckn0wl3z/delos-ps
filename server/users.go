@@ -32,7 +32,7 @@ type User struct {
 	Created int64  `json:"created"`
 	// Libraries the user may see; nil = all, empty = none. Admins always see all.
 	Libraries *[]string `json:"libraries,omitempty"`
-	// Downloader may add torrents (admins always can).
+	// Downloader may add torrents and other downloads (admins always can).
 	Downloader bool `json:"downloader,omitempty"`
 }
 

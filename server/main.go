@@ -31,21 +31,23 @@ type Config struct {
 }
 
 type Server struct {
-	secret   []byte
-	started  time.Time
-	users    *UserStore
-	devices  *Devices
-	settings *SettingsStore
-	libs     *Libraries
-	links    Signer
-	xfers    Transfers
-	history  *History
-	torrents *Torrents
-	tls      *TLSManager
-	updater  *Updater
-	logs     *LogBook
-	meta     *MetaStore
-	guess    Guess
+	secret    []byte
+	started   time.Time
+	users     *UserStore
+	devices   *Devices
+	settings  *SettingsStore
+	libs      *Libraries
+	links     Signer
+	xfers     Transfers
+	history   *History
+	torrents  *Torrents
+	downloads *Downloads
+	files     FileJobs
+	tls       *TLSManager
+	updater   *Updater
+	logs      *LogBook
+	meta      *MetaStore
+	guess     Guess
 }
 
 func main() {
@@ -80,6 +82,7 @@ func main() {
 	go s.users.Watch()
 	go s.updater.Loop()
 	go s.meta.Loop()
+	s.downloads.pump()
 	go s.rescanLoop()
 	go func() {
 		ch := make(chan os.Signal, 1)
@@ -140,6 +143,7 @@ func newServer(cfg Config) (*Server, error) {
 		xfers: Transfers{m: map[string]*Transfer{}}, history: NewHistory(cfg.DataDir), logs: logs}
 	logs.SetKeep(s.logKeepDays)
 	s.torrents = &Torrents{s: s}
+	s.downloads = NewDownloads(s, cfg.DataDir)
 	s.meta = NewMetaStore(s, cfg.DataDir)
 	s.updater = NewUpdater(s, s.settings)
 	if s.tls, err = NewTLSManager(cfg, cfg.TLS); err != nil {
@@ -155,6 +159,7 @@ func newServer(cfg Config) (*Server, error) {
 func (s *Server) flushAll() {
 	s.devices.flush()
 	s.meta.flush()
+	s.downloads.flush()
 }
 
 // scan reads the libraries again and has the metadata of what is new looked up.
@@ -239,6 +244,8 @@ func (s *Server) routes() http.Handler {
 	s.metaRoutes(mux)
 	s.deviceRoutes(mux)
 	s.torrentRoutes(mux)
+	s.downloadRoutes(mux)
+	s.fileRoutes(mux)
 	s.adminRoutes(mux)
 	s.logRoutes(mux)
 	s.tlsRoutes(mux)
@@ -300,7 +307,7 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	libs := []map[string]string{}
 	for _, l := range s.libs.List() {
 		if s.users.Sees(userOf(r), l.ID) {
-			libs = append(libs, map[string]string{"id": l.ID, "name": l.Name})
+			libs = append(libs, map[string]string{"id": l.ID, "name": l.Name, "type": l.Type})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"version": version, "items": out, "libraries": libs, "scanned": at.Unix()})

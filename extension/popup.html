@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Delos PS</title><link rel="stylesheet" href="style.css"></head>
+<body class="popup"><header><img src="icons/32.png" alt="">Delos PS</header>
+<main>
+<div id="state" class="dim">…</div>
+<div id="on" hidden style="display:grid;gap:13px">
+<label class="c"><input type="checkbox" id="catching"> Take over downloads</label>
+<label class="f">Send to<select id="library"></select></label>
+<label class="f" id="fl">Folder in it<input id="folder" placeholder="optional, e.g. snes" autocomplete="off"></label>
+<form class="row" id="one"><input id="link" placeholder="https://… or magnet:?…" autocomplete="off" aria-label="Link"><button>Send</button></form>
+<div><button id="find">Links on this page</button><div id="links" class="list" style="margin-top:9px"></div><button id="many" class="primary" style="margin-top:9px" hidden>Send the ticked ones</button></div>
+<h2>Recent</h2><div id="recent" class="list"></div>
+</div>
+<div class="row"><a href="#" id="options">Options</a><a href="#" id="server">Open the server</a></div>
+</main><script type="module" src="popup.js"></script></body></html>

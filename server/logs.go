@@ -135,6 +135,26 @@ func (b *LogBook) After(seq int64) ([]LogLine, int64) {
 	return append([]LogLine(nil), b.ring[i:]...), b.seq
 }
 
+// Clear deletes every log file and what is in memory.
+func (b *LogBook) Clear() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.f != nil {
+		b.f.Close()
+		b.f = nil // the next line opens a new one
+	}
+	b.ring, b.partial = nil, nil
+	ents, err := os.ReadDir(b.dir)
+	for _, e := range ents {
+		if reLogFile.MatchString(e.Name()) {
+			if e := os.Remove(filepath.Join(b.dir, e.Name())); err == nil {
+				err = e
+			}
+		}
+	}
+	return err
+}
+
 type logFile struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
@@ -260,6 +280,13 @@ func (s *Server) logRoutes(mux *http.ServeMux) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, map[string]any{"lines": lines, "seq": seq, "files": s.logs.Files(), "keepDays": s.logKeepDays()})
+	}))
+	mux.HandleFunc("DELETE /api/admin/logs", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.logs.Clear(); err != nil {
+			httpErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true}) // who did it is the new log's first line
 	}))
 	// ?file=delos-2026-12-10.log, or ?all=1 → every file in a .zip
 	mux.HandleFunc("GET /api/admin/logs/download", s.adminOnly(func(w http.ResponseWriter, r *http.Request) {

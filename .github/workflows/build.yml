@@ -51,6 +51,8 @@ jobs:
             (cd server && CGO_ENABLED=0 GOOS=$o GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=$V" -o ../dist/delos-ps-server-$o-$a$x .)
           done
           cp payload/delos-ps.elf dist/
+          cp -r extension /tmp/delos-ps-extension && sed -i "s/\"version\": \"0.0.0\"/\"version\": \"$V\"/" /tmp/delos-ps-extension/manifest.json && grep -q "\"$V\"" /tmp/delos-ps-extension/manifest.json
+          (cd /tmp && zip -qr "$GITHUB_WORKSPACE/dist/delos-ps-extension.zip" delos-ps-extension)
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v5
         with: { name: delos-ps, path: dist }
@@ -77,5 +79,7 @@ jobs:
           Servers with auto-update on take this version by themselves.
 
           **PS5**: send \`delos-ps.elf\` to the ELF loader (port 9021) after the jailbreak and kstuff.
+
+          **Browser**: unpack \`delos-ps-extension.zip\`, then load it under \`chrome://extensions\` (Developer mode, Load unpacked). The userscript comes from your own server, on its Downloads page.
           NOTES
           gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --notes-file notes.md --generate-notes

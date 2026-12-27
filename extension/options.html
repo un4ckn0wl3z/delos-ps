@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Delos PS options</title><link rel="stylesheet" href="style.css"></head>
+<body class="page"><header><img src="icons/32.png" alt="">Delos PS options</header>
+<main>
+<h2>Server</h2>
+<form class="row" id="con"><input id="server" placeholder="https://box.example.com:26490" aria-label="Server address" autocomplete="off" required><button class="primary">Connect</button></form>
+<div id="state" class="dim"></div><div id="code" class="code" hidden></div>
+<div class="row"><button id="open" hidden>Open the server's page</button><button id="off" hidden>Disconnect</button></div>
+<h2>What to take over</h2>
+<label class="f">File types<textarea id="types" rows="3"></textarea></label>
+<label class="f">Leave files smaller than this to the browser (MB)<input id="minMB" type="number" min="0"></label>
+<label class="f">Never from these sites<input id="skip" placeholder="example.com example.org" autocomplete="off"></label>
+<label class="c"><input type="checkbox" id="httpCookies"> Send the site's cookies even when the server's address is http, where others on the way could read them</label>
+<div class="dim">With “By the file's name” in the popup, only files whose library is clear from their name are taken over: packages and most cartridge ROMs. Choose a library there to send the other types too.</div>
+</main><script type="module" src="options.js"></script></body></html>

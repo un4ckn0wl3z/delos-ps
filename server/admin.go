@@ -145,6 +145,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	for _, it := range items {
 		bytes += it.Size
 	}
+	consoles := 0
+	for _, d := range s.devices.List("") {
+		if d.Kind == "" {
+			consoles++
+		}
+	}
 	disks := []map[string]any{}
 	for _, l := range s.libs.List() {
 		if total, free, ok := diskUsage(l.Path); ok {
@@ -152,7 +158,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{"version": version, "started": s.started.Unix(), "packages": len(items), "skipped": len(skipped),
-		"bytes": bytes, "scanned": scanned.Unix(), "users": s.users.Count(), "consoles": len(s.devices.List("")), "disks": disks,
+		"bytes": bytes, "scanned": scanned.Unix(), "users": s.users.Count(), "consoles": consoles, "disks": disks,
 		"update": s.updater.Status()})
 }
 
